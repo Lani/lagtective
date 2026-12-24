@@ -24,8 +24,8 @@ The Rust version is pinned in `rust-toolchain.toml`.
 - Animate with `Spring` (`motion.rs`), never with fixed-length animations, and
   never make input wait for motion. This also gives reduced motion for free.
 - Look at the result after visual changes. The UI tests save images if
-  `PING_GUI_SHOTS` is set to a folder. This needs a GPU driver, so on this
-  machine run them on Windows.
+  `PING_GUI_SHOTS` is set to a folder. This needs a graphics driver; WSL here
+  has Mesa's.
 
 ## Versions
 
