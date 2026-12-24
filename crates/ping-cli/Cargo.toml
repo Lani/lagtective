@@ -1,0 +1,15 @@
+[package]
+name = "ping-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ping-tool"
+path = "src/main.rs"
+
+[dependencies]
+ping-core = { path = "../ping-core" }
+# Without "color", which pulls in a newer windows-sys (see ping-core).
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+ctrlc = "~3.4" # 3.5 moves to a newer windows-sys (see ping-core)

@@ -1,0 +1,18 @@
+[package]
+name = "ping-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# 0.59 bundles its import libraries. Newer versions need dlltool and an
+# assembler on the windows-gnu toolchain, which rustup does not provide.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_IO",
+] }
