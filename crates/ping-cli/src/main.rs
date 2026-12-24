@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::Parser;
-use ping_core::{Config, Family, MAX_PAYLOAD, Outcome, Stats};
+use ping_core::{Config, Event, Family, MAX_PAYLOAD, Outcome, Stats};
 
 /// Ping a host over ICMP, without admin rights or the system ping tool.
 #[derive(Parser)]
@@ -89,7 +89,12 @@ fn ping(args: Args) -> Result<Stats, String> {
         target.ip(),
         args.size
     );
-    let stats = ping_core::run(target, &config, &STOP, print_probe).map_err(|e| e.to_string())?;
+    let stats = ping_core::run(target, &config, &STOP, |event| {
+        if let Event::Done { seq, result } = event {
+            print_probe(seq, result);
+        }
+    })
+    .map_err(|e| e.to_string())?;
     print_summary(&args.host, &stats);
     Ok(stats)
 }

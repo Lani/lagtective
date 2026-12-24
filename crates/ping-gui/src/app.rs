@@ -1,0 +1,737 @@
+//! The window: layout, input, and everything that is not graph or log.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align2, Color32, Id, Key, KeyboardShortcut, Modifiers, Rect, Stroke, StrokeKind,
+    TextEdit, ThemePreference, Ui, pos2, vec2,
+};
+use mundy::{ColorScheme, Interest, Preferences, ReducedMotion, Subscription};
+use serde::{Deserialize, Serialize};
+
+use crate::graph::Graph;
+use crate::log::Log;
+use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
+use crate::session::{Phase, Session, format_ms, parse_host};
+use crate::theme::{self, Palette};
+use crate::widgets::{Icon, RollingText, RunButton, Segment, Segmented, TextButton, pill};
+
+const MARGIN: f32 = 20.0;
+const FOCUS_HOST: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+const MAX_RECENT: usize = 4;
+
+/// What is remembered between runs.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    theme: ThemePreference,
+    recent: Vec<String>,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            recent: Vec::new(),
+        }
+    }
+}
+
+/// System preferences that egui does not know about on every platform.
+/// Updated from another thread.
+#[derive(Default)]
+struct System {
+    /// 0 = unknown, 1 = light, 2 = dark.
+    scheme: AtomicU8,
+    reduced_motion: AtomicU8,
+}
+
+pub struct App {
+    saved: Saved,
+    system: Arc<System>,
+    _subscription: Option<Subscription>,
+    host: String,
+    problem: Option<String>,
+    session: Option<Session>,
+    /// The sample the pointer is on, and whether that is in the graph.
+    pointed: Option<(usize, bool)>,
+
+    graph: Graph,
+    log: Log,
+    dark: Option<Spring>,
+    applied: Option<Palette>,
+    /// 0 = start screen, 1 = results.
+    open: Spring,
+    focus: Spring,
+    /// Room for a problem report between the field and the results.
+    notice: Spring,
+    run: RunButton,
+    themes: Segmented,
+    suggestions: Vec<TextButton>,
+    latency: RollingText,
+    last_shown: f32,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, host: Option<String>) -> Self {
+        let saved = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
+        let mut app = Self::with(&cc.egui_ctx, saved);
+        app.watch_system(&cc.egui_ctx);
+        if let Some(host) = host {
+            app.host = host;
+            app.start(&cc.egui_ctx);
+            // Opened for one host: go straight to the results.
+            app.open.jump(1.0);
+        } else {
+            // Ready to type.
+            cc.egui_ctx
+                .memory_mut(|m| m.request_focus(Id::unique("host")));
+        }
+        app
+    }
+
+    fn with(ctx: &egui::Context, saved: Saved) -> Self {
+        theme::install_fonts(ctx);
+        Self {
+            host: String::new(),
+            saved,
+            system: Arc::default(),
+            _subscription: None,
+            problem: None,
+            session: None,
+            pointed: None,
+            graph: Graph::default(),
+            log: Log::default(),
+            dark: None,
+            applied: None,
+            open: Spring::new(0.0),
+            focus: Spring::new(0.0),
+            notice: Spring::new(0.0),
+            run: RunButton::default(),
+            themes: Segmented::default(),
+            suggestions: Vec::new(),
+            latency: RollingText::default(),
+            last_shown: 0.0,
+        }
+    }
+
+    fn watch_system(&mut self, ctx: &egui::Context) {
+        let (system, ctx) = (self.system.clone(), ctx.clone());
+        let interest = Interest::ColorScheme | Interest::ReducedMotion;
+        self._subscription = Some(Preferences::subscribe(interest, move |p| {
+            let scheme = match p.color_scheme {
+                ColorScheme::NoPreference => 0,
+                ColorScheme::Light => 1,
+                ColorScheme::Dark => 2,
+            };
+            let reduced = u8::from(p.reduced_motion == ReducedMotion::Reduce);
+            system.scheme.store(scheme, Ordering::Relaxed);
+            system.reduced_motion.store(reduced, Ordering::Relaxed);
+            ctx.request_repaint();
+        }));
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let host = parse_host(&self.host);
+        if host.is_empty() {
+            self.problem = Some("Enter a host name or IP address first.".to_owned());
+            return;
+        }
+        self.host.clone_from(&host);
+        self.problem = None;
+        self.pointed = None;
+        self.graph.restart();
+        self.log = Log::default();
+        self.latency = RollingText::default();
+        self.session = Some(Session::start(host, ctx));
+    }
+
+    fn remember(&mut self, host: &str) {
+        self.saved.recent.retain(|h| h != host);
+        self.saved.recent.insert(0, host.to_owned());
+        self.saved.recent.truncate(MAX_RECENT);
+    }
+
+    /// Whether the field still holds the host that is being pinged.
+    fn is_pinging_field(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.is_active() && s.host == parse_host(&self.host))
+    }
+
+    fn toggle(&mut self, ctx: &egui::Context) {
+        if self.is_pinging_field() {
+            if let Some(session) = &mut self.session {
+                session.stop();
+            }
+        } else {
+            self.start(ctx);
+        }
+    }
+
+    fn palette(&mut self, ctx: &egui::Context, motion: &Motion) -> Palette {
+        let preference = match (self.saved.theme, self.system.scheme.load(Ordering::Relaxed)) {
+            // On Linux egui cannot tell, so say what the desktop said.
+            (ThemePreference::System, 1) if cfg!(target_os = "linux") => ThemePreference::Light,
+            (ThemePreference::System, 2) if cfg!(target_os = "linux") => ThemePreference::Dark,
+            (theme, _) => theme,
+        };
+        ctx.set_theme(preference);
+        let is_dark = f64::from(u8::from(ctx.theme() == egui::Theme::Dark));
+        let dark = self.dark.get_or_insert(Spring::new(is_dark));
+        let palette = Palette::new(dark.toward(is_dark, motion, SMOOTH).clamp(0.0, 1.0));
+        if self.applied != Some(palette) {
+            palette.apply(ctx);
+            self.applied = Some(palette);
+        }
+        palette
+    }
+
+    /// The host field with the start button inside it. It sits in the middle
+    /// of the start screen and moves to the top once there are results.
+    fn command_bar(&mut self, ui: &mut Ui, rect: Rect, palette: &Palette, motion: &Motion) {
+        let id = Id::unique("host");
+        let focused = ui.memory(|m| m.has_focus(id));
+        let focus = self
+            .focus
+            .toward(f64::from(u8::from(focused)), motion, SNAPPY);
+        let shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 20,
+            spread: 0,
+            color: palette.shadow,
+        };
+        let painter = ui.painter();
+        painter.add(shadow.as_shape(rect, pill(rect.height())));
+        let border = palette.hairline.lerp_to_gamma(palette.ink, focus);
+        painter.rect(
+            rect,
+            pill(rect.height()),
+            palette.raised,
+            Stroke::new(1.0 + 0.75 * focus, border),
+            StrokeKind::Inside,
+        );
+
+        let inset = 5.0;
+        let button = Rect::from_min_max(
+            pos2(rect.right() - inset - RunButton::WIDTH, rect.top() + inset),
+            rect.max - vec2(inset, inset),
+        );
+        let field = Rect::from_min_max(
+            pos2(rect.left() + 22.0, rect.top() + 2.0),
+            pos2(button.left() - 10.0, rect.bottom() - 2.0),
+        );
+        let font = theme::text(17.0);
+        let response = ui.put(
+            field,
+            TextEdit::singleline(&mut self.host)
+                .id(id)
+                .font(font.clone())
+                .frame(egui::Frame::NONE)
+                .align(Align2::LEFT_CENTER)
+                .hint_text(egui::RichText::new("Host name or IP address").color(palette.muted))
+                .desired_width(field.width()),
+        );
+        if response.changed() {
+            self.problem = None;
+        }
+        let entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+
+        let running = self.is_pinging_field();
+        let clicked = self
+            .run
+            .show(ui, button, running, palette, motion)
+            .on_hover_text(if running {
+                "Stop (Esc)"
+            } else {
+                "Start (Enter)"
+            })
+            .clicked();
+        // Enter never stops: pressing it twice should not undo the first.
+        if clicked || (entered && !running) {
+            self.toggle(ui.ctx());
+        }
+    }
+
+    fn theme_switch(&mut self, ui: &Ui, rect: Rect, palette: &Palette, motion: &Motion) {
+        const THEMES: [ThemePreference; 3] = [
+            ThemePreference::System,
+            ThemePreference::Light,
+            ThemePreference::Dark,
+        ];
+        let segments = [
+            Segment::Icon(Icon::System, "Same as system"),
+            Segment::Icon(Icon::Light, "Light"),
+            Segment::Icon(Icon::Dark, "Dark"),
+        ];
+        let selected = THEMES.iter().position(|t| *t == self.saved.theme);
+        if let Some(i) = self
+            .themes
+            .show(ui, rect, "theme", &segments, selected, palette, motion)
+        {
+            self.saved.theme = THEMES[i];
+            ui.request_repaint();
+        }
+    }
+
+    /// Headline above the field and hosts to pick from below it.
+    fn start_screen(
+        &mut self,
+        ui: &Ui,
+        field: Rect,
+        open: f32,
+        palette: &Palette,
+        motion: &Motion,
+    ) {
+        let mut painter = ui.painter().clone();
+        painter.set_opacity((1.0 - open * 2.0).max(0.0));
+        let size = (field.width() / 11.5).clamp(28.0, 46.0);
+        painter.text(
+            pos2(field.center().x, field.top() - 34.0),
+            Align2::CENTER_BOTTOM,
+            "What do you want to ping?",
+            theme::display(size),
+            palette.ink,
+        );
+        if open > 0.0 {
+            return;
+        }
+
+        let mut hosts = self.saved.recent.clone();
+        for common in ["1.1.1.1", "8.8.8.8"] {
+            if hosts.len() < MAX_RECENT && !hosts.iter().any(|h| h == common) {
+                hosts.push(common.to_owned());
+            }
+        }
+        self.suggestions.resize_with(hosts.len(), Default::default);
+        // Leave out what does not fit on one line.
+        let mut widths = Vec::new();
+        let mut total = 0.0;
+        for host in &hosts {
+            let width = TextButton::width(ui, host);
+            if total + width > field.width() {
+                break;
+            }
+            total += width + 8.0;
+            widths.push(width);
+        }
+        let mut x = field.center().x - (total - 8.0) / 2.0;
+        let top = field.bottom() + if self.problem.is_some() { 52.0 } else { 20.0 };
+        for (i, width) in widths.into_iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(x, top), vec2(width, 34.0));
+            x += width + 8.0;
+            let id = format!("suggestion {i}");
+            if self.suggestions[i]
+                .show(ui, rect, &id, &hosts[i], 1.0, palette, motion)
+                .clicked()
+            {
+                self.host.clone_from(&hosts[i]);
+                self.start(ui.ctx());
+            }
+        }
+    }
+
+    /// The current latency in large type, with totals beside or below it.
+    /// Returns the height used.
+    fn summary(&mut self, ui: &Ui, rect: Rect, palette: &Palette, motion: &Motion) -> f32 {
+        let Some(session) = &self.session else {
+            return 0.0;
+        };
+        let painter = ui.painter();
+        let wide = rect.width() >= 640.0;
+        let size = if wide { 92.0 } else { 72.0 };
+        let baseline = rect.top() + size * 0.86;
+        let origin = pos2(rect.left(), baseline);
+
+        let waiting = |text: &str, color: Color32| {
+            let font = theme::display(size * 0.56);
+            crate::widgets::text_on_baseline(painter, origin, text, font, color);
+        };
+        match session.samples.last().map(|s| &s.result) {
+            Some(Ok(ms)) => {
+                let rising = *ms >= self.last_shown;
+                let text = format_ms(*ms);
+                let end =
+                    self.latency
+                        .show(painter, origin, &text, rising, size, palette.ink, motion);
+                crate::widgets::text_on_baseline(
+                    painter,
+                    pos2(end + size * 0.1, baseline),
+                    "ms",
+                    theme::display(size * 0.36),
+                    palette.muted,
+                );
+                self.last_shown = *ms;
+            }
+            Some(Err(reason)) => {
+                self.latency = RollingText::default();
+                waiting(reason, palette.lost);
+            }
+            None if session.is_active() => waiting("Pinging…", palette.muted),
+            None => waiting("No pings yet", palette.muted),
+        }
+
+        let address = session.address.map(|a| a.to_string());
+        let streak = session.losing_streak();
+        let status = match (&session.phase, address) {
+            (Phase::LookingUp, _) => format!("Looking up {}", session.host),
+            (Phase::Failed(reason), _) => reason.clone(),
+            (Phase::Stopped, _) => "Stopped".to_owned(),
+            (Phase::Running, Some(a)) if streak > 1 => {
+                format!("{streak} pings in a row lost to {a}")
+            }
+            (Phase::Running, Some(a)) if streak == 1 => format!("Last ping to {a} got lost"),
+            (Phase::Running, Some(a)) => format!("Reply from {a}"),
+            (Phase::Running, None) => String::new(),
+        };
+        let status_color = match session.phase {
+            Phase::Failed(_) => palette.lost,
+            _ => palette.muted,
+        };
+        let status = painter.layout(status, theme::text(15.0), status_color, rect.width());
+        let status_height = status.size().y;
+        painter.galley(
+            pos2(rect.left() + 2.0, baseline + 14.0),
+            status,
+            status_color,
+        );
+
+        let stats = &session.stats;
+        let ms = |d: Option<std::time::Duration>| {
+            d.map_or("–".to_owned(), |d| {
+                format!("{} ms", format_ms(d.as_secs_f32() * 1000.0))
+            })
+        };
+        let lost = match stats.sent - stats.received {
+            0 => "0 %".to_owned(),
+            _ => format!("{:.1} %", stats.loss_percent()),
+        };
+        let figures = [
+            ("Average", ms(stats.avg()), palette.ink),
+            ("Fastest", ms(stats.min()), palette.ink),
+            ("Slowest", ms(stats.max()), palette.ink),
+            (
+                "Lost",
+                lost,
+                if stats.sent > stats.received {
+                    palette.lost
+                } else {
+                    palette.ink
+                },
+            ),
+        ];
+        let below = baseline + 14.0 + status_height + 22.0;
+        let (column, left, top) = if wide {
+            (92.0, rect.right() - 4.0 * 92.0 + 14.0, baseline - 41.0)
+        } else {
+            (rect.width() / 4.0, rect.left() + 2.0, below)
+        };
+        for (i, (label, value, color)) in figures.into_iter().enumerate() {
+            let x = left + column * i as f32;
+            painter.text(
+                pos2(x, top),
+                Align2::LEFT_TOP,
+                label,
+                theme::text(13.0),
+                palette.muted,
+            );
+            painter.text(
+                pos2(x, top + 20.0),
+                Align2::LEFT_TOP,
+                value,
+                theme::strong(18.0),
+                color,
+            );
+        }
+        let bottom = if wide { below - 12.0 } else { top + 52.0 };
+        bottom - rect.top()
+    }
+
+    fn results(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        arrived: usize,
+        palette: &Palette,
+        motion: &Motion,
+    ) {
+        // Beside the graph if there is room, else below it.
+        let beside = area.width() >= 860.0;
+        let (main, log) = if beside {
+            let width = (area.width() * 0.28).clamp(280.0, 360.0);
+            let split = area.right() - width - 12.0;
+            (
+                Rect::from_min_max(area.min, pos2(split - 4.0, area.bottom())),
+                Rect::from_min_max(pos2(split, area.top() + 4.0), area.max - vec2(12.0, 12.0)),
+            )
+        } else {
+            let split = area.bottom() - (area.height() * 0.32).clamp(140.0, 340.0);
+            (
+                Rect::from_min_max(area.min, pos2(area.right(), split)),
+                Rect::from_min_max(pos2(area.left() + 12.0, split), area.max - vec2(12.0, 12.0)),
+            )
+        };
+
+        let summary = Rect::from_min_max(
+            main.min + vec2(MARGIN + 2.0, 6.0),
+            main.max - vec2(MARGIN, 0.0),
+        );
+        let used = self.summary(ui, summary, palette, motion);
+        let graph = Rect::from_min_max(pos2(main.left(), summary.top() + used), main.max);
+
+        let Some(session) = &self.session else { return };
+        let pointed = self.pointed.take();
+        let from_log = pointed.filter(|p| !p.1).map(|p| p.0);
+        let from_graph = pointed.filter(|p| p.1).map(|p| p.0);
+        let on_graph = self
+            .graph
+            .show(ui, graph, session, arrived, from_log, palette, motion);
+        let on_log = self
+            .log
+            .show(ui, log, session, arrived, from_graph, palette, motion);
+        self.pointed = on_graph.map(|i| (i, true)).or(on_log.map(|i| (i, false)));
+        if self.pointed != pointed {
+            // The other half only learns about it in the next frame.
+            ui.request_repaint();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let reduced = self.system.reduced_motion.load(Ordering::Relaxed) != 0;
+        let motion = Motion::new(f64::from(ctx.input(|i| i.stable_dt)), reduced);
+        let palette = self.palette(&ctx, &motion);
+
+        let arrived = self.session.as_mut().map_or(0, Session::update);
+        if let Some(session) = &self.session {
+            match &session.phase {
+                Phase::Running if self.saved.recent.first() != Some(&session.host) => {
+                    let host = session.host.clone();
+                    self.remember(&host);
+                }
+                // Nothing to show: back to the start screen with the reason.
+                Phase::Failed(reason) if session.samples.is_empty() => {
+                    self.problem = Some(reason.clone());
+                    self.session = None;
+                }
+                _ => {}
+            }
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&FOCUS_HOST)) {
+            ctx.memory_mut(|m| m.request_focus(Id::unique("host")));
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && let Some(session) = &mut self.session
+        {
+            session.stop();
+        }
+
+        let window = ui.max_rect();
+        ui.painter().rect_filled(window, 0.0, palette.ground);
+        let target = f64::from(u8::from(self.session.is_some()));
+        let open = self.open.toward(target, &motion, 0.45);
+
+        let themes = Rect::from_min_size(
+            pos2(window.right() - MARGIN - 114.0, window.top() + MARGIN + 6.0),
+            vec2(114.0, 36.0),
+        );
+        let width = (window.width() - 2.0 * MARGIN).min(540.0);
+        let centered = Rect::from_center_size(
+            window.center() + vec2(0.0, -window.height() * 0.02),
+            vec2(width, 52.0),
+        );
+        let docked = Rect::from_min_max(
+            window.min + vec2(MARGIN, MARGIN),
+            pos2(
+                (themes.left() - 16.0).min(window.left() + MARGIN + 460.0),
+                window.top() + MARGIN + 48.0,
+            ),
+        );
+        let field = Rect::from_min_max(
+            centered.min.lerp(docked.min, open),
+            centered.max.lerp(docked.max, open),
+        );
+
+        if self.session.is_some() {
+            let rise = lerp(28.0, 0.0, open);
+            let notice = f64::from(u8::from(self.problem.is_some()));
+            let notice = self.notice.toward(notice, &motion, SNAPPY);
+            let top = docked.bottom() + 18.0 + rise + notice * 20.0;
+            let area = Rect::from_min_max(pos2(window.left(), top), window.max);
+            ui.scope(|ui| {
+                ui.set_opacity(((open - 0.35) / 0.65).clamp(0.0, 1.0));
+                self.results(ui, area, arrived, &palette, &motion);
+            });
+        }
+        if open < 0.5 {
+            self.start_screen(ui, field, open, &palette, &motion);
+        }
+        self.command_bar(ui, field, &palette, &motion);
+        self.theme_switch(ui, themes, &palette, &motion);
+
+        if let Some(problem) = &self.problem {
+            let (pos, anchor) = if open < 0.5 {
+                (
+                    pos2(field.center().x, field.bottom() + 14.0),
+                    Align2::CENTER_TOP,
+                )
+            } else {
+                (
+                    pos2(field.left() + 22.0, field.bottom() + 10.0),
+                    Align2::LEFT_TOP,
+                )
+            };
+            let font = theme::text(14.0);
+            ui.painter().text(pos, anchor, problem, font, palette.lost);
+        }
+        if motion.moving() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let palette = self.applied.unwrap_or(Palette::new(1.0));
+        palette.ground.to_normalized_gamma_f32()
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.saved);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn latencies(count: usize) -> Vec<Option<f32>> {
+        (0..count)
+            .map(|i| {
+                let t = i as f32;
+                let noise = ((t * 12.9898).sin() * 43_758.547).fract().abs();
+                let spike = if i % 23 == 17 { 70.0 * noise } else { 0.0 };
+                let lost = count - i > 24 && count - i < 29 || i % 97 == 5;
+                (!lost).then_some(18.0 + 5.0 * (t / 7.0).sin() + 9.0 * noise + spike)
+            })
+            .collect()
+    }
+
+    fn harness(size: [f32; 2], theme: ThemePreference, samples: usize) -> Harness<'static, App> {
+        let mut harness = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(1.5)
+            .with_step_dt(1.0 / 60.0)
+            .build_eframe(|cc| {
+                let saved = Saved {
+                    theme,
+                    recent: vec!["example.com".into()],
+                };
+                let mut app = App::with(&cc.egui_ctx, saved);
+                if samples > 0 {
+                    app.host = "example.com".into();
+                    app.session = Some(Session::recorded("example.com", &latencies(samples)));
+                }
+                app
+            });
+        harness.run_steps(90);
+        harness
+    }
+
+    /// Set PING_GUI_SHOTS to a folder to save what the tests look at.
+    fn shot(harness: &mut Harness<'static, App>, name: &str) {
+        if let Some(dir) = std::env::var_os("PING_GUI_SHOTS") {
+            let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+            harness.render().unwrap().save(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn start_screen() {
+        for (theme, name) in [
+            (ThemePreference::Light, "start-light"),
+            (ThemePreference::Dark, "start-dark"),
+        ] {
+            let mut harness = harness([1120.0, 720.0], theme, 0);
+            harness.get_by_label("Start");
+            harness.get_by_label("8.8.8.8");
+            shot(&mut harness, name);
+        }
+    }
+
+    #[test]
+    fn results_fit_any_window() {
+        let dark = ThemePreference::Dark;
+        let light = ThemePreference::Light;
+        for (size, theme, count, name) in [
+            ([1120.0, 720.0], dark, 200, "results-dark"),
+            ([1120.0, 720.0], light, 200, "results-light"),
+            ([420.0, 660.0], dark, 200, "results-smallest"),
+            ([720.0, 860.0], light, 40, "results-narrow"),
+            ([1600.0, 900.0], dark, 5000, "results-large"),
+        ] {
+            let mut harness = harness(size, theme, count);
+            harness.get_by_label("Stop");
+            harness.get_by_label("Copy");
+            shot(&mut harness, name);
+        }
+    }
+
+    #[test]
+    fn graph_and_log_point_at_the_same_ping() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 200);
+        harness.hover_at(pos2(300.0, 500.0));
+        harness.run_steps(60);
+        let (index, on_graph) = harness.state().pointed.unwrap();
+        assert!(on_graph);
+        let session = harness.state().session.as_ref().unwrap();
+        let time = session
+            .clock(session.samples[index].sent)
+            .strftime("%H:%M:%S");
+        // The log scrolled there by itself.
+        harness.get_by_label_contains(&time.to_string());
+        shot(&mut harness, "hover");
+    }
+
+    #[test]
+    fn zoom_pan_and_return_to_live() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 2000);
+        harness.get_by_label("10 min").click();
+        harness.run_steps(90);
+        shot(&mut harness, "ten-minutes");
+        assert!(harness.query_by_label("Back to live").is_none());
+        harness.drag_at(pos2(300.0, 500.0));
+        harness.run_steps(2);
+        for i in 0..20 {
+            harness.hover_at(pos2(300.0 + 12.0 * i as f32, 500.0));
+            harness.run_steps(1);
+        }
+        harness.drop_at(pos2(540.0, 500.0));
+        harness.run_steps(60);
+        shot(&mut harness, "panned");
+        harness.get_by_label("Back to live").click();
+        harness.run_steps(90);
+        assert!(harness.query_by_label("Back to live").is_none());
+    }
+
+    #[test]
+    fn stopping_and_empty_input() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 30);
+        harness.key_press(Key::Escape);
+        harness.run_steps(60);
+        assert!(harness.state().session.as_ref().unwrap().phase == Phase::Stopped);
+        shot(&mut harness, "stopped");
+        harness.state_mut().host.clear();
+        harness.run_steps(2);
+        harness.get_by_label("Start").click();
+        harness.run_steps(2);
+        assert!(harness.state().problem.is_some());
+        shot(&mut harness, "problem");
+    }
+}

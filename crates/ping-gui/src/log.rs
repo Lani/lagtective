@@ -1,0 +1,276 @@
+//! The list of pings, newest first.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
+    pos2, vec2,
+};
+
+use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
+use crate::session::{Session, format_ms};
+use crate::theme::{self, Palette};
+use crate::widgets::TextButton;
+
+const ROW: f32 = 32.0;
+const HEADER: f32 = 56.0;
+const RADIUS: f32 = 22.0;
+
+pub struct Log {
+    /// How far the rows are still above their place, in rows, after new ones
+    /// came in at the top.
+    shift: Spring,
+    offset: f32,
+    /// While the pointer is on the graph the log follows it.
+    follow: Option<Follow>,
+    copy: TextButton,
+    copied: Option<Instant>,
+}
+
+struct Follow {
+    offset: Spring,
+    /// Where to return to afterwards.
+    home: f32,
+}
+
+impl Default for Log {
+    fn default() -> Self {
+        Self {
+            shift: Spring::new(0.0),
+            offset: 0.0,
+            follow: None,
+            copy: TextButton::default(),
+            copied: None,
+        }
+    }
+}
+
+impl Log {
+    /// `highlight` is the sample pointed at in the graph. Returns the one
+    /// pointed at here.
+    #[expect(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        session: &Session,
+        arrived: usize,
+        highlight: Option<usize>,
+        palette: &Palette,
+        motion: &Motion,
+    ) -> Option<usize> {
+        let shadow = egui::Shadow {
+            offset: [0, 6],
+            blur: 28,
+            spread: 0,
+            color: palette.shadow,
+        };
+        ui.painter().add(shadow.as_shape(rect, RADIUS));
+        ui.painter().rect(
+            rect,
+            RADIUS,
+            palette.raised,
+            Stroke::new(1.0, palette.hairline),
+            StrokeKind::Inside,
+        );
+        self.header(ui, rect, session, palette, motion);
+
+        let list = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + HEADER),
+            pos2(rect.right(), rect.bottom() - 10.0),
+        );
+        let count = session.samples.len();
+        let max_offset = (count as f32 * ROW - list.height()).max(0.0);
+        let row_of = |sample: usize| (count - 1 - sample) as f32 * ROW;
+
+        // New rows push the list down, unless the user is reading further on.
+        let mut forced = None;
+        if arrived > 0 {
+            let added = arrived as f32 * ROW;
+            if let Some(follow) = &mut self.follow {
+                if follow.home > 1.0 {
+                    follow.home += added;
+                }
+                follow.offset.pos += f64::from(added);
+            } else if self.offset > 1.0 {
+                forced = Some(self.offset + added);
+            } else {
+                self.shift.pos += arrived.min(3) as f64;
+            }
+        }
+        let shift = self.shift.toward(0.0, motion, 0.3);
+
+        let using_list = ui.rect_contains_pointer(list);
+        if using_list {
+            self.follow = None;
+        } else if let Some(sample) = highlight.filter(|i| *i < count) {
+            let offset = f64::from(self.offset);
+            let follow = self.follow.get_or_insert(Follow {
+                offset: Spring::new(offset),
+                home: self.offset,
+            });
+            let middle = row_of(sample) - (list.height() - ROW) / 2.0;
+            follow.offset.target = f64::from(middle.clamp(0.0, max_offset));
+        } else if let Some(follow) = &mut self.follow {
+            follow.offset.target = f64::from(follow.home.min(max_offset));
+        }
+        if let Some(follow) = &mut self.follow {
+            forced = Some(follow.offset.step(motion, SNAPPY));
+            if highlight.is_none() && follow.offset.pos == follow.offset.target {
+                self.follow = None;
+            }
+        }
+
+        let slowest = session
+            .stats
+            .max()
+            .map_or(1.0, |d| d.as_secs_f32() * 1000.0);
+        let mut hovered = None;
+        let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list));
+        let mut area = ScrollArea::vertical().id_salt("log").auto_shrink(false);
+        if let Some(offset) = forced {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let output = area.show_viewport(&mut list_ui, |ui, viewport| {
+            ui.set_height(count as f32 * ROW);
+            let origin = ui.max_rect().top();
+            let first = (viewport.top() / ROW) as usize;
+            let last = ((viewport.bottom() / ROW).ceil() as usize + 3).min(count);
+            for row in first..last {
+                let index = count - 1 - row;
+                let y = origin + (row as f32 - shift) * ROW;
+                let row_rect =
+                    Rect::from_min_size(pos2(list.left() + 8.0, y), vec2(list.width() - 16.0, ROW));
+                let response = ui.interact(row_rect, ui.scope_id().with(index), Sense::hover());
+                if response.hovered() {
+                    hovered = Some(index);
+                }
+                let lit = response.hovered() || highlight == Some(index);
+                // Rows appear from below the header rather than popping up.
+                let opacity = smoothstep(list.top() - ROW * 0.8, list.top(), y);
+                draw_row(
+                    ui, &response, session, index, row_rect, lit, opacity, slowest, palette,
+                );
+            }
+        });
+        self.offset = output.state.clamped_offset().y;
+
+        if count == 0 {
+            ui.painter().text(
+                list.center() - vec2(0.0, HEADER / 2.0),
+                Align2::CENTER_CENTER,
+                "Each ping shows up here",
+                theme::text(14.0),
+                palette.muted,
+            );
+        }
+        hovered
+    }
+
+    fn header(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        session: &Session,
+        palette: &Palette,
+        motion: &Motion,
+    ) {
+        let middle = rect.top() + 30.0;
+        ui.painter().text(
+            pos2(rect.left() + 20.0, middle),
+            Align2::LEFT_CENTER,
+            "Log",
+            theme::strong(17.0),
+            palette.ink,
+        );
+        if session.samples.is_empty() {
+            return;
+        }
+        let copied = self.copied.is_some_and(|at| {
+            let left = Duration::from_millis(1500).saturating_sub(at.elapsed());
+            if !left.is_zero() {
+                ui.request_repaint_after(left);
+            }
+            !left.is_zero()
+        });
+        let label = if copied { "Copied" } else { "Copy" };
+        // Same width for both labels, so the button stays put.
+        let size = vec2(TextButton::width(ui, "Copied"), 30.0);
+        let button = Rect::from_center_size(pos2(rect.right() - 14.0 - size.x / 2.0, middle), size);
+        let response = self
+            .copy
+            .show(ui, button, "copy", label, 1.0, palette, motion)
+            .on_hover_text("Copy the whole log as text");
+        if response.clicked() {
+            ui.copy_text(session.as_text());
+            self.copied = Some(Instant::now());
+            ui.request_repaint();
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn draw_row(
+    ui: &Ui,
+    response: &egui::Response,
+    session: &Session,
+    index: usize,
+    rect: Rect,
+    lit: bool,
+    opacity: f32,
+    slowest: f32,
+    palette: &Palette,
+) {
+    let sample = &session.samples[index];
+    let time = session.clock(sample.sent).strftime("%H:%M:%S").to_string();
+    let value = match &sample.result {
+        Ok(ms) => format!("{} ms", format_ms(*ms)),
+        Err(reason) => reason.clone(),
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{time}, {value}")));
+
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(opacity);
+    if lit {
+        painter.rect_filled(rect, 10.0, palette.tonal);
+    }
+    let middle = rect.center().y;
+    let time_rect = painter.text(
+        pos2(rect.left() + 12.0, middle),
+        Align2::LEFT_CENTER,
+        time,
+        theme::text(13.0),
+        palette.muted,
+    );
+    let (font, color) = match sample.result {
+        Ok(_) => (theme::strong(14.0), palette.ink),
+        Err(_) => (theme::strong(13.0), palette.lost),
+    };
+    let value_rect = painter.text(
+        pos2(rect.right() - 12.0, middle),
+        Align2::RIGHT_CENTER,
+        value,
+        font,
+        color,
+    );
+    match sample.result {
+        Ok(ms) => {
+            // A fixed column for the values keeps the bars comparable.
+            let track = time_rect.right() + 16.0..=rect.right() - 12.0 - 66.0;
+            let length = (track.end() - track.start()) * (ms / slowest).clamp(0.0, 1.0);
+            let bar = Rect::from_min_size(
+                pos2(*track.start(), middle - 2.0),
+                vec2(length.max(4.0), 4.0),
+            );
+            if *track.end() > *track.start() + 8.0 {
+                painter.rect_filled(bar, 2.0, palette.latency(ms));
+            }
+        }
+        Err(_) => {
+            let (c, r) = (pos2(value_rect.left() - 13.0, middle), 3.5);
+            let stroke = Stroke::new(2.0, palette.lost);
+            painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
+            painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+        }
+    }
+}

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ping_core::{Config, Family, MAX_PAYLOAD, Outcome, Pinger, resolve, run};
+use ping_core::{Config, Event, Family, MAX_PAYLOAD, Outcome, Pinger, resolve, run};
 
 fn assert_replies(host: &str, payload_size: usize) {
     let target = resolve(host, Family::Any).unwrap();
@@ -59,12 +59,12 @@ fn run_honours_count_and_stop() {
         ..Config::default()
     };
     let stop = AtomicBool::new(false);
-    let stats = run(target, &config, &stop, |_, _| {}).unwrap();
+    let stats = run(target, &config, &stop, |_| {}).unwrap();
     assert_eq!((stats.sent, stats.received), (3, 3));
 
     config.count = None;
-    let stats = run(target, &config, &stop, |n, _| {
-        if n == 2 {
+    let stats = run(target, &config, &stop, |event| {
+        if let Event::Sent { seq: 2 } = event {
             stop.store(true, Ordering::Relaxed);
         }
     })

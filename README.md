@@ -13,6 +13,31 @@ requests itself, without admin or root rights and without running the system
 
 - `crates/ping-core`: the library, shared by any front end
 - `crates/ping-cli`: the command-line tool, `ping-tool`
+- `crates/ping-gui`: the desktop app, `ping-gui`
+
+## Desktop app
+
+```
+cargo run --release -p ping-gui
+```
+
+Add `-- example.com` to start pinging right away. Use `--release`: a debug
+build is noticeably less smooth.
+
+- The graph and the log are linked: point at one and the other follows.
+- Drag the graph to look back, scroll to zoom.
+- Losses are red bands with a cross. Otherwise colour shows latency, from teal
+  (fast) to orange (slow).
+- Enter starts, Esc stops, Ctrl+L goes to the host field.
+- The theme follows the system unless you pick one, and so does reduced motion.
+
+On Linux it needs Wayland or X11 and a graphics driver. A bare WSL install has
+neither. On Fedora:
+
+```bash
+sudo dnf install libwayland-client libxkbcommon libxkbcommon-x11 \
+  mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers libX11-xcb libXcursor libXi
+```
 
 ## Test and run
 
@@ -69,3 +94,8 @@ ping-tool [OPTIONS] <HOST>
 Exit codes: 0 = got replies, 1 = no replies, 2 = error.
 
 Over IPv6, Windows does not report the reply TTL.
+
+## Licenses
+
+The app embeds a modified copy of Google Sans Flex (fewer axes, fixed-width
+digits) under the [SIL Open Font License](crates/ping-gui/assets/GoogleSansFlex-OFL.txt).

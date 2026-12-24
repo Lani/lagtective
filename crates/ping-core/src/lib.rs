@@ -124,13 +124,25 @@ impl Pinger {
     }
 }
 
+/// Progress reported by [`run`]. `seq` counts from 1 and does not wrap.
+#[derive(Debug)]
+pub enum Event<'a> {
+    /// A probe is about to be sent.
+    Sent { seq: u64 },
+    /// The probe was answered, or given up on.
+    Done {
+        seq: u64,
+        result: &'a io::Result<Outcome>,
+    },
+}
+
 /// Ping `target` until `config.count` is reached or `stop` becomes true,
-/// reporting each probe through `on_probe`. Returns the final statistics.
+/// reporting progress through `on_event`. Returns the final statistics.
 pub fn run(
     target: SocketAddr,
     config: &Config,
     stop: &AtomicBool,
-    mut on_probe: impl FnMut(u64, &io::Result<Outcome>),
+    mut on_event: impl FnMut(Event),
 ) -> io::Result<Stats> {
     let mut pinger = Pinger::new(target, config)?;
     let mut stats = Stats::default();
@@ -139,10 +151,14 @@ pub fn run(
     while config.count.is_none_or(|c| n < c) && !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
         n += 1;
+        on_event(Event::Sent { seq: n });
         // The ICMP sequence field is 16 bits wide, so it wraps.
         let result = pinger.ping(n as u16);
         stats.record(&result);
-        on_probe(n, &result);
+        on_event(Event::Done {
+            seq: n,
+            result: &result,
+        });
 
         if config.count != Some(n) {
             sleep_until(started + config.interval, stop);
