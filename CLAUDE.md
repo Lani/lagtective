@@ -18,11 +18,14 @@ The Rust version is pinned in `rust-toolchain.toml`.
 
 ## GUI
 
-`ping-gui` uses egui but draws its own controls (`widgets.rs`).
+**Before adding or changing anything visible, read
+[crates/ping-gui/DESIGN.md](crates/ping-gui/DESIGN.md).** It covers the design
+goals, colour, type, motion, controls, dialogs and wording. In short:
 
+- `ping-gui` uses egui but draws its own controls (`widgets.rs`). Do not add
+  stock egui buttons or checkboxes.
 - Controls are monochrome; colour is only for data (`theme.rs`).
-- Animate with `Spring` (`motion.rs`), never with fixed-length animations, and
-  never make input wait for motion. This also gives reduced motion for free.
+- Animate with `Spring` (`motion.rs`), and never make input wait for motion.
 - Look at the result after visual changes. The UI tests save images if
   `PING_GUI_SHOTS` is set to a folder. This needs a graphics driver; WSL here
   has Mesa's.
