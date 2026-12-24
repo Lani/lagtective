@@ -101,27 +101,25 @@ impl Backend {
             let revents = self.poll(left)?;
             let rtt = started.elapsed();
 
-            if revents & libc::POLLERR != 0 {
-                if let Some(r) = self.receive(libc::MSG_ERRQUEUE)? {
-                    if let Some((err, offender)) = r.error {
-                        // The queue returns the original request.
-                        if parse_seq(&self.buf[..r.len]) == Some(seq) {
-                            return self.error_outcome(err, offender);
-                        }
-                    }
+            if revents & libc::POLLERR != 0
+                && let Some(r) = self.receive(libc::MSG_ERRQUEUE)?
+                && let Some((err, offender)) = r.error
+            {
+                // The queue returns the original request.
+                if parse_seq(&self.buf[..r.len]) == Some(seq) {
+                    return self.error_outcome(err, offender);
                 }
             }
-            if revents & libc::POLLIN != 0 {
-                if let Some(r) = self.receive(0)? {
-                    if self.is_reply(&self.buf[..r.len], seq) {
-                        return Ok(Outcome::Reply {
-                            from: r.from.unwrap_or(self.target.ip()),
-                            rtt,
-                            ttl: r.ttl,
-                            bytes: r.len - HEADER_LEN,
-                        });
-                    }
-                }
+            if revents & libc::POLLIN != 0
+                && let Some(r) = self.receive(0)?
+                && self.is_reply(&self.buf[..r.len], seq)
+            {
+                return Ok(Outcome::Reply {
+                    from: r.from.unwrap_or(self.target.ip()),
+                    rtt,
+                    ttl: r.ttl,
+                    bytes: r.len - HEADER_LEN,
+                });
             }
         }
     }
@@ -284,17 +282,19 @@ fn strip_os_code(err: &io::Error) -> String {
 /// # Safety
 /// `sa` must point to a sockaddr whose family field matches its real type.
 unsafe fn ip_from_sockaddr(sa: *const libc::sockaddr) -> Option<IpAddr> {
-    let family = std::ptr::addr_of!((*sa).sa_family).read_unaligned();
-    match family as c_int {
-        libc::AF_INET => {
-            let sa = sa.cast::<libc::sockaddr_in>().read_unaligned();
-            Some(Ipv4Addr::from(sa.sin_addr.s_addr.to_ne_bytes()).into())
+    unsafe {
+        let family = (&raw const (*sa).sa_family).read_unaligned();
+        match family as c_int {
+            libc::AF_INET => {
+                let sa = sa.cast::<libc::sockaddr_in>().read_unaligned();
+                Some(Ipv4Addr::from(sa.sin_addr.s_addr.to_ne_bytes()).into())
+            }
+            libc::AF_INET6 => {
+                let sa = sa.cast::<libc::sockaddr_in6>().read_unaligned();
+                Some(Ipv6Addr::from(sa.sin6_addr.s6_addr).into())
+            }
+            _ => None,
         }
-        libc::AF_INET6 => {
-            let sa = sa.cast::<libc::sockaddr_in6>().read_unaligned();
-            Some(Ipv6Addr::from(sa.sin6_addr.s6_addr).into())
-        }
-        _ => None,
     }
 }
 

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    Icmp6CreateFile, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho2,
-    ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY, IP_OPTION_INFORMATION,
+    ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IP_OPTION_INFORMATION, Icmp6CreateFile, Icmp6SendEcho2,
+    IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho2,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET6, SOCKADDR_IN6};
 
@@ -194,7 +194,7 @@ fn failure(code: u32, from: Option<IpAddr>) -> io::Result<Outcome> {
     let reason = match code {
         IP_REQ_TIMED_OUT => return Ok(Outcome::TimedOut),
         IP_TTL_EXPIRED_TRANSIT | IP_TTL_EXPIRED_REASSEM | IP_TIME_EXCEEDED => {
-            return Ok(Outcome::TtlExpired { from })
+            return Ok(Outcome::TtlExpired { from });
         }
         IP_DEST_NET_UNREACHABLE => "Network is unreachable",
         IP_DEST_HOST_UNREACHABLE => "Host is unreachable",

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ping_core::{resolve, run, Config, Family, Outcome, Pinger, MAX_PAYLOAD};
+use ping_core::{Config, Family, MAX_PAYLOAD, Outcome, Pinger, resolve, run};
 
 fn assert_replies(host: &str, payload_size: usize) {
     let target = resolve(host, Family::Any).unwrap();

@@ -1,8 +1,8 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/ping-core", "crates/ping-cli"]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.82"
+edition = "2024"
+rust-version = "1.101"

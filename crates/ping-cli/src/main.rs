@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::Parser;
-use ping_core::{Config, Family, Outcome, Stats, MAX_PAYLOAD};
+use ping_core::{Config, Family, MAX_PAYLOAD, Outcome, Stats};
 
 /// Ping a host over ICMP, without admin rights or the system ping tool.
 #[derive(Parser)]

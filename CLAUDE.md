@@ -16,8 +16,9 @@ cd /mnt/c && powershell.exe -NoProfile -Command '$env:CARGO_TARGET_DIR="$env:TEM
 
 The Rust version is pinned in `rust-toolchain.toml`.
 
-## Dependency constraint
+## Versions
 
-`windows-sys` stays at 0.59: newer versions need `dlltool` and an assembler on
-windows-gnu. `ctrlc` and the `clap` features are restricted for the same reason,
-so check the Windows GNU build after updating dependencies.
+Keep Rust, the edition and dependencies on their latest stable releases; there
+is no older toolchain or platform to support. Windows is built with MSVC only.
+When Rust is updated, change `rust-toolchain.toml` and `rust-version` in
+`Cargo.toml` together.

@@ -8,9 +8,7 @@ rust-version.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# 0.59 bundles its import libraries. Newer versions need dlltool and an
-# assembler on the windows-gnu toolchain, which rustup does not provide.
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
