@@ -16,6 +16,9 @@ requests itself, without admin or root rights and without running the system
 
 ## Test and run
 
+The Rust version is pinned in `rust-toolchain.toml`, which both rustup and
+[proto](https://moonrepo.dev/proto) read.
+
 ### Linux (including WSL)
 
 ```bash
@@ -28,17 +31,12 @@ Your group must be within the range in `net.ipv4.ping_group_range`
 
 ### Windows (PowerShell)
 
+Building needs the Visual Studio Build Tools with the "Desktop development with
+C++" workload, which provides the MSVC linker.
+
 ```powershell
 cargo test
 cargo run -p ping-cli -- -c 3 1.1.1.1
-```
-
-If the build fails with ``linker `link.exe` not found``, either install the
-Visual Studio C++ Build Tools or use the GNU toolchain:
-
-```powershell
-cargo +stable-x86_64-pc-windows-gnu test
-cargo +stable-x86_64-pc-windows-gnu run -p ping-cli -- -c 3 1.1.1.1
 ```
 
 ### Windows, building from a WSL checkout

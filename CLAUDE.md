@@ -11,13 +11,10 @@ Test on both Linux and Windows: each has its own backend (`linux.rs`,
 On this machine Windows can be driven from WSL with `powershell.exe`:
 
 ```bash
-cd /mnt/c && powershell.exe -NoProfile -Command '$env:CARGO_TARGET_DIR="$env:TEMP\ping-tool-target"; Set-Location "'"$(wslpath -w /home/lani/code/ping-tool)"'"; cargo +stable-x86_64-pc-windows-gnu test --locked'
+cd /mnt/c && powershell.exe -NoProfile -Command '$env:CARGO_TARGET_DIR="$env:TEMP\ping-tool-target"; Set-Location "'"$(wslpath -w /home/lani/code/ping-tool)"'"; cargo test --locked'
 ```
 
-- Use `+stable-x86_64-pc-windows-gnu`. The default MSVC toolchain has no
-  `link.exe` here.
-- Windows had Rust 1.82.0 (December 2026), while `.prototools` pins 1.100.1.
-  Code must build on 1.82, the `rust-version` in `Cargo.toml`.
+The Rust version is pinned in `rust-toolchain.toml`.
 
 ## Dependency constraint
 
