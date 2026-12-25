@@ -36,6 +36,7 @@ colour has a light and a dark value, and the palette fades between them.
 | `ink` | Main text, the primary button's fill, focus |
 | `muted` | Labels, times, units, icons that are not selected, pings that were not sent |
 | `latency(ms)` | Any mark that stands for a latency |
+| `slow`, `slow_text` | A delay that is longer than usual, as a mark and in text |
 | `lost` | Lost pings, and errors the user has to know about |
 
 - Text on an `ink` fill is `raised`.
@@ -47,7 +48,7 @@ colour has a light and a dark value, and the palette fades between them.
 - Text contrast is at least 4.5:1 and marks at least 3:1. A test in `theme.rs`
   checks this; add new roles to it.
 - A router that ignored pings while others got past it is hollow, not solid: it
-  is no fault. See Lanes.
+  is no fault. See Rows.
 - The one exception to rule 2 is selected text in a field, which is teal.
 
 ## Type
@@ -89,24 +90,46 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
   graph, and when the area next to it is below 640 the totals move under the
   large number.
 
-## Lanes
+## Rows
 
-Below the graph, if there is more than one target ([src/lanes.rs](src/lanes.rs)).
-They share its time axis, cursor, dragging and zooming.
+Below the graph, if there is more than one target ([src/bars.rs](src/bars.rs)).
+They share its time axis, line, dragging and zooming. Each row is a stretch of
+the way, and its bars are the delay that this stretch added. So one spike is
+orange in one row, and that is where it came from. What a stretch added is worked
+out in [src/stretches.rs](src/stretches.rs).
 
-- From near to far: routers by distance, then hosts. So a fault shows as blocks
-  from some lane down.
-- A reply is a 4 pt line in the colour of its latency. A loss is a 12 pt block
-  in `lost`, with a cross if there is room. A ping that was not sent is a thin
-  `muted` line, and a gap is empty.
-- One line of text above says when and where the outage was: the one pointed at,
-  or else the last in view. `ink` if there is one, `muted` for "No outages".
-- Names are "Hop 2" or the host, never "Your router": that is a guess. The
-  address and the figures are in the tooltip.
-- The name of the target in the graph is semibold on a `tonal` pill. Clicking
-  anywhere on a lane shows that target; dragging still moves the graph.
-- Rows are 22 high. If the graph would get less than 100, only the text stays.
+- From near to far: routers by distance, then hosts. Names are "To hop 1", "Hop 1
+  to hop 2" and "On to 1.1.1.1", or "Hop 2" and the host below 560 wide. Never
+  "Your router": that is a guess. The address and the figures are in the tooltip.
+- Bars are teal at 55%, or `slow` if the delay is more than usual. All rows have
+  the same scale. They are at least 3 pt wide: zoomed out, one stands for a slice
+  of time and shows the worst of it.
+- A loss is a 14 pt block in `lost`, with a cross if there is room. A hollow
+  `muted` block is a router that ignored pings, a thin `muted` line a ping that
+  was not sent, and a gap is empty.
+- At the right is the exact value of each row, for the moment that is pointed at
+  or else for the newest ping of the target in the graph, so that they match the
+  large number.
+- The name of the target in the graph is semibold on a `tonal` pill. Clicking a
+  name shows that target.
+- Rows are 24 to 38 high and take at most half of the height. If the graph would
+  get less than 100, there are none; the text under the large number remains.
 - They open with `SMOOTH` once the routers are found. The graph makes room.
+
+## Looking at a moment
+
+- One vertical line goes through the graph and all rows. The large number, the
+  text under it, the rows and the log are all about that moment.
+- Clicking pins it, which puts a dot on top of the line and holds the view.
+  Clicking there again, Esc or "Back to live" lets go. Esc only stops the pings
+  if there is nothing else to leave.
+- The buttons beside the span go to the previous and next spike or loss, and back
+  to live. The last is only there while away, at the far left, so that nothing
+  moves when it appears. Left and Right go one ping, with Shift one spike.
+- The text says where a delay or loss came from. With nothing pointed at, it says
+  what stands out in view. The room for it does not change, or the graph would
+  jump while pointing.
+- The large number does not roll while looking back, as that is not news.
 
 ## Motion
 
@@ -136,8 +159,8 @@ Reuse these from [src/widgets.rs](src/widgets.rs) before making a new one:
 - `TextButton`: every secondary action with a label, and suggestions.
 - `IconButton`: actions whose icon is enough, such as open, copy and save. Always
   with a tooltip. Its `Surface` is `Hover` in a panel header, `Tonal` next to
-  other controls, and `Floating` for "Back to newest", which is there whenever the log
-  is not at the top, whatever moved it.
+  other controls such as the spike buttons, and `Floating` for "Back to newest", which is there whenever the log
+  is not at the top, whatever moved it. Set `disabled` if there is nothing to do.
 - `Segmented`: a choice between two to four options, as text or icons.
 - `RunButton`: Start and Stop. The only filled `ink` button; one per screen.
 - `RollingText`: the large latency. Too lively for small text.
@@ -151,7 +174,8 @@ tooltip.
 An icon may move to say that something happened, never on a loop. The save icon
 is an arrow into a tray, then a page that gets one new line for each write to
 the file, so it rests when nothing is written. It gets a tick when the file is
-complete. The copy icon turns into a tick for a moment.
+complete. The copy icon turns into a tick for a moment. The waves of the live
+icon spread once per reply, like the echo in the graph it goes back to.
 
 **A new control must:**
 

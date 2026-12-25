@@ -19,6 +19,8 @@ use ping_core::{
     find_path, format_span, is_gap,
 };
 
+use crate::stretches::{self, Insight};
+
 /// More do not fit below the graph.
 const MAX_TRACKS: usize = 8;
 
@@ -39,6 +41,7 @@ pub struct Sample {
     /// Nothing is known about the time before this one, because the computer
     /// slept for example.
     pub after_gap: bool,
+    pub insight: Insight,
 }
 
 /// Why a probe has no latency.
@@ -155,6 +158,7 @@ impl Track {
             result,
             late: false,
             after_gap: previous.is_some_and(|p| is_gap(self.interval, sent - p)),
+            insight: Insight::default(),
         };
         self.samples.insert(place, sample);
     }
@@ -171,14 +175,18 @@ impl Track {
             .count()
     }
 
-    /// Whether at least half of the probes in this time were answered.
-    pub fn answered(&self, from: f64, to: f64) -> bool {
-        let margin = self.interval.as_secs_f64() / 2.0;
-        let start = self.samples.partition_point(|s| s.sent < from - margin);
-        let end = self.samples.partition_point(|s| s.sent <= to + margin);
-        let probes = &self.samples[start..end.max(start)];
-        let answered = probes.iter().filter(|s| s.result.is_ok()).count();
-        answered > 0 && answered * 2 >= probes.len()
+    /// The sample that was sent at about this time.
+    pub fn at(&self, time: f64) -> Option<&Sample> {
+        self.samples.get(self.index_at(time)?)
+    }
+
+    pub fn index_at(&self, time: f64) -> Option<usize> {
+        let half = self.interval.as_secs_f64() / 2.0;
+        let after = self.samples.partition_point(|s| s.sent < time);
+        let apart = |i: &usize| (self.samples[*i].sent - time).abs();
+        (after.saturating_sub(1)..(after + 1).min(self.samples.len()))
+            .filter(|i| apart(i) <= half)
+            .min_by(|a, b| apart(a).total_cmp(&apart(b)))
     }
 }
 
@@ -245,6 +253,8 @@ pub struct Session {
     faults: Vec<Fault>,
     /// How often the faults were looked for when these were copied.
     searches: u64,
+    /// Changes along with what is known about the pings.
+    revision: u64,
     epoch: Instant,
     started: ZonedDateTime,
     /// Seconds that the computer slept. On Linux `epoch` does not know.
@@ -385,6 +395,7 @@ impl Session {
             shown: 0,
             faults: Vec::new(),
             searches: 0,
+            revision: 0,
             epoch,
             started,
             slept: 0.0,
@@ -404,7 +415,8 @@ impl Session {
         let Some(first) = starts.min() else {
             return Err("there are no pings in it".to_owned());
         };
-        let tracks: Vec<_> = tracks.iter().map(|runs| read_track(runs, first)).collect();
+        let mut tracks: Vec<_> = tracks.iter().map(|runs| read_track(runs, first)).collect();
+        stretches::settle(&mut tracks, f64::MIN);
 
         let hosts: Vec<_> = tracks.iter().filter(|t| t.hop.is_none()).collect();
         let host = match hosts[..] {
@@ -431,10 +443,15 @@ impl Session {
     }
 
     /// The places of the tracks from near to far: routers, then hosts.
-    pub fn lanes(&self) -> Vec<usize> {
-        let mut lanes: Vec<_> = (0..self.tracks.len()).collect();
-        lanes.sort_by_key(|i| (self.tracks[*i].hop.is_none(), self.tracks[*i].hop));
-        lanes
+    pub fn near_to_far(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.tracks.len()).collect();
+        order.sort_by_key(|i| (self.tracks[*i].hop.is_none(), self.tracks[*i].hop));
+        order
+    }
+
+    /// Tells whether something that was worked out from the samples still holds.
+    pub fn version(&self) -> (u64, usize, usize) {
+        (self.revision, self.shown, self.samples.len())
     }
 
     pub fn shown(&self) -> usize {
@@ -551,6 +568,7 @@ impl Session {
     /// finished probes of the track that is shown.
     pub fn update(&mut self) -> usize {
         let before = self.samples.len();
+        let mut changed = false;
         while let Some(message) = self.messages.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match message {
                 Message::Resolved(addresses) => {
@@ -578,6 +596,7 @@ impl Session {
                     if let Some(sent) = track.waiting.remove(&seq) {
                         track.add(seq, sent, result);
                         track.stats = stats;
+                        changed = true;
                     }
                 }
                 Message::Late(track, seq, ms, stats) => {
@@ -588,12 +607,16 @@ impl Session {
                         track.samples[i].late = true;
                     }
                     track.stats = stats;
+                    changed = true;
                 }
                 Message::Failed(reason) => {
                     self.end();
                     self.phase = Phase::Failed(reason);
                 }
             }
+        }
+        if changed {
+            self.settle();
         }
         // Also after a stop, as the last results are only then final.
         if let Ok(archive) = self.archive.try_lock()
@@ -635,6 +658,22 @@ impl Session {
         self.started
             .checked_add(SignedDuration::from_secs_f64(at))
             .unwrap_or_else(|_| self.started.clone())
+    }
+
+    /// Take the newest results into account for what is known about each ping.
+    fn settle(&mut self) {
+        self.revision += 1;
+        let hosts = &self.tracks[0].samples;
+        // Until there are enough, each one changes what is usual.
+        let few = self.tracks.iter().any(|t| t.samples.len() <= 40);
+        let recent = hosts.last().map_or(0.0, |s| s.sent - 10.0);
+        let first = hosts.partition_point(|s| s.sent < recent);
+        let half = self.tracks[0].interval.as_secs_f64() / 2.0;
+        let from = match hosts.get(first) {
+            Some(sample) if !few => sample.sent - half,
+            _ => f64::MIN,
+        };
+        stretches::settle(&mut self.tracks, from);
     }
 
     /// When a sample was sent, as shown to people.
@@ -699,6 +738,7 @@ impl Session {
         for (i, latency) in latencies.iter().enumerate() {
             session.record(i as f64, *latency);
         }
+        stretches::settle(&mut session.tracks, f64::MIN);
         session
     }
 
@@ -741,6 +781,7 @@ impl Session {
         archive.searches += 1;
         drop(archive);
         session.shown = 0;
+        stretches::settle(&mut session.tracks, f64::MIN);
         session
     }
 
@@ -1230,9 +1271,9 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let session = session.unwrap();
         assert_eq!((&*session.host, session.samples.len()), ("a.example", 2));
-        let lanes = session.lanes().into_iter();
-        let lanes: Vec<_> = lanes.map(|i| session.tracks[i].label()).collect();
-        assert_eq!(lanes, ["Hop 3", "a.example"]);
+        let order = session.near_to_far().into_iter();
+        let order: Vec<_> = order.map(|i| session.tracks[i].label()).collect();
+        assert_eq!(order, ["Hop 3", "a.example"]);
     }
 
     #[test]
@@ -1260,7 +1301,7 @@ mod tests {
                 (7.0, "Outage of 1.0 s beyond hop 2".to_owned()),
             ]
         );
-        // The search is behind, but the lanes already show how long it lasted.
+        // The search is behind, but the text already tells how long it lasted.
         for track in [0, 1] {
             session.show_track(track);
             session.record(9.0, None);

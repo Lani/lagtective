@@ -27,11 +27,19 @@ cargo run --release -p ping-gui
 Add `-- example.com` to start pinging right away, or `-- log.csv` to open a log. Use `--release`: a debug
 build is noticeably less smooth.
 
-- Below the graph is a lane for each host and for the nearest routers on the way
-  to it, which are found by themselves. A red block shows how far the pings
-  still got, and the text above says where the outage was. A hollow block is a
-  router that ignored pings while others got past it, so that is no fault.
-- Click a lane to see that host or router in the graph and the log.
+- Below the graph is a row for each part of the way: to the nearest routers,
+  which are found by themselves, and on to each host. The bars show the delay
+  that this part added. Orange is more than usual, so the row with the orange bar
+  is where a spike came from. Red is a loss. A hollow block is a router that
+  ignored pings while others got past it, so that is no fault.
+- Point at a moment to see it in all rows at once, with the exact values at the
+  right and in words above: "+30 ms between hop 1 and hop 2". Click to pin it.
+- The arrows with a spike go to the previous and next spike or loss, and the dot
+  with waves goes back to live. Left and Right go from ping to ping, and with
+  Shift from spike to spike.
+- One spike is only a hint, as each router and host gets a ping of its own. Look
+  for a place that keeps coming back.
+- Click the name of a row to see that host or router in the graph and the log.
 - Type several hosts with spaces between them to compare them, such as
   `1.1.1.1 8.8.8.8`. That also tells an outage of one host from one of your
   connection.
@@ -42,11 +50,12 @@ build is noticeably less smooth.
 - Grey bands with a dash are pings that this computer could not send. They do not
   count as lost.
 - The save icon above the log writes it to a file, and keeps adding to it while
-  pinging. The file has the pings of all lanes. The icon next to it copies the
+  pinging. The file has the pings of all hosts and routers. The icon next to it copies the
   log that is shown as text.
 - Scrolled back in the log, the arrow button returns to the newest ping.
 - The folder button, Ctrl+O or dropping a file on the window shows a saved log.
-- Enter starts, Esc stops, Ctrl+L goes to the host field.
+- Enter starts, Esc goes back to live and then stops, Ctrl+L goes to the host
+  field.
 - The theme follows the system unless you pick one, and so does reduced motion.
 
 The dialogs for files need a desktop portal on Linux, which most desktops have.

@@ -166,6 +166,59 @@ pub fn top(painter: &Painter, c: Pos2, color: Color32) {
     line(painter, c, &head, 1.0, stroke);
 }
 
+/// Go to a spike before this one, or after it: an arrowhead and a spike.
+pub fn spike(painter: &Painter, c: Pos2, color: Color32, forward: bool) {
+    let stroke = Stroke::new(WIDTH, color);
+    let side = if forward { -1.0 } else { 1.0 };
+    let head = [
+        (-4.25 * side, -3.5, 0.0),
+        (-7.5 * side, 0.0, 1.0),
+        (-4.25 * side, 3.5, 0.0),
+    ];
+    line(painter, c, &head, 1.0, stroke);
+    let spike = [
+        (-1.5 * side, 4.5, 0.0),
+        (0.75 * side, 4.5, 1.5),
+        (3.0 * side, -6.0, 1.5),
+        (5.25 * side, 4.5, 1.5),
+        (7.5 * side, 4.5, 0.0),
+    ];
+    line(painter, c, &spike, 1.0, stroke);
+}
+
+/// Back to live: the dot at the end of the graph with its echo. `echo` runs
+/// from 0 to 1 after each reply, and spreads through the waves.
+pub fn live(painter: &Painter, c: Pos2, color: Color32, echo: f32) {
+    painter.circle_filled(c, 2.0, color);
+    let waves = [
+        (4.75, smoothstep(0.0, 0.5, echo)),
+        (7.75, smoothstep(0.3, 1.0, echo)),
+    ];
+    for (radius, shown) in waves {
+        let stroke = Stroke::new(WIDTH, color.gamma_multiply(lerp(0.35, 1.0, shown)));
+        for side in [0.0, 180.0] {
+            let arc: Vec<_> = (0..=12)
+                .map(|i| {
+                    let angle: f32 = side + lerp(-46.0, 46.0, i as f32 / 12.0);
+                    c + Vec2::angled(angle.to_radians()) * radius
+                })
+                .collect();
+            path(painter, &arc, stroke);
+        }
+    }
+}
+
+/// Back to the end of something that is over: an arrow to a bar.
+pub fn end(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(WIDTH, color);
+    let bar = [(6.0, -5.0, 0.0), (6.0, 5.0, 0.0)];
+    line(painter, c, &bar, 1.0, stroke);
+    let shaft = [(-6.0, 0.0, 0.0), (2.0, 0.0, 0.0)];
+    line(painter, c, &shaft, 1.0, stroke);
+    let head = [(-1.5, -4.0, 0.0), (2.5, 0.0, 1.5), (-1.5, 4.0, 0.0)];
+    line(painter, c, &head, 1.0, stroke);
+}
+
 /// The triangle of Start at 0, the square of Stop at 1, and anything between.
 pub fn run(painter: &Painter, c: Pos2, color: Color32, running: f32) {
     const ROUND: f32 = 1.75;

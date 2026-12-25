@@ -5,12 +5,13 @@ use eframe::egui::{
     Ui, WidgetInfo, epaint::PathStroke, pos2, vec2,
 };
 
+use crate::bars::Bars;
 use crate::icons;
-use crate::lanes::Lanes;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
 use crate::session::{Phase, Sample, Session, format_ms};
+use crate::stretches::spikes;
 use crate::theme::{self, Palette};
-use crate::widgets::{Segment, Segmented, TextButton, pill};
+use crate::widgets::{IconButton, Segment, Segmented, Surface, pill};
 
 /// Spans offered as presets, in seconds.
 const SPANS: [f64; 3] = [60.0, 600.0, 3600.0];
@@ -40,9 +41,20 @@ pub struct Graph {
     echo: Spring,
     cursor: Option<(Spring, Spring)>,
     spans: Segmented,
-    live: TextButton,
+    previous: IconButton,
+    next: IconButton,
+    live: IconButton,
     live_shown: Spring,
-    pub lanes: Lanes,
+    pub bars: Bars,
+    /// The moment that was clicked or gone to. It stays until released, and
+    /// holds the view meanwhile.
+    pin: Option<f64>,
+    /// After a key moved the pin, the pointer counts once it moves again.
+    ignore_pointer: bool,
+    /// Times at the left and right edge.
+    in_view: (f64, f64),
+    /// The times of all spikes and losses, and what they were found in.
+    spikes: (Option<(u64, usize, usize)>, Vec<f64>),
 }
 
 struct Grid {
@@ -67,9 +79,15 @@ impl Default for Graph {
             echo: Spring::new(1.0),
             cursor: None,
             spans: Segmented::default(),
-            live: TextButton::default(),
+            previous: IconButton::default(),
+            next: IconButton::default(),
+            live: IconButton::default(),
             live_shown: Spring::new(0.0),
-            lanes: Lanes::default(),
+            bars: Bars::default(),
+            pin: None,
+            ignore_pointer: false,
+            in_view: (0.0, 0.0),
+            spikes: (None, Vec::new()),
         }
     }
 }
@@ -124,7 +142,90 @@ impl Graph {
         let span = ((last - first) * 1.03).clamp(min, max);
         self.clock.jump(last);
         self.zoom.jump(span.ln());
-        self.lanes.open_now();
+        self.bars.open_now();
+    }
+
+    /// The samples of a session that are in view.
+    pub fn visible(&self, session: &Session) -> std::ops::Range<usize> {
+        let (from, to) = self.in_view;
+        let from = session.samples.partition_point(|s| s.sent < from);
+        from..session.samples.partition_point(|s| s.sent <= to)
+    }
+
+    /// Times at the left and right edge.
+    pub fn in_view(&self) -> (f64, f64) {
+        self.in_view
+    }
+
+    pub fn pinned(&self) -> Option<f64> {
+        self.pin
+    }
+
+    /// Whether it shows something else than what is live.
+    pub fn is_away(&self) -> bool {
+        self.pin.is_some() || self.back.target > 0.0
+    }
+
+    pub fn go_live(&mut self) {
+        self.pin = None;
+        self.back.target = 0.0;
+        self.ignore_pointer = true;
+    }
+
+    /// Let go of the pinned moment, but stay there.
+    pub fn unpin(&mut self) {
+        self.pin = None;
+    }
+
+    /// Pin a moment, and bring it into view if it is not.
+    fn go_to(&mut self, time: f64) {
+        self.pin = Some(time);
+        self.ignore_pointer = true;
+        let span = self.zoom.target.exp();
+        let age = self.clock.pos - self.back.target - time;
+        if !(span * 0.02..=span * 0.95).contains(&age) {
+            self.back.target = (self.clock.pos - time - span / 2.0).max(0.0);
+        }
+    }
+
+    /// Pin the ping before or after the pinned one.
+    pub fn step(&mut self, session: &Session, forward: bool) {
+        let samples = &session.samples;
+        let at = self.pin.and_then(|time| session.index_at(time));
+        let to = match at {
+            None if forward => None,
+            None => self.visible(session).last(),
+            Some(i) if forward => Some(i + 1),
+            Some(i) => i.checked_sub(1),
+        };
+        if let Some(sample) = to.and_then(|i| samples.get(i)) {
+            self.go_to(sample.sent);
+        }
+    }
+
+    /// The time of the nearest spike or loss before or after the pinned
+    /// moment, or else the edge of the view.
+    fn spike(&mut self, session: &Session, forward: bool) -> Option<f64> {
+        let version = Some(session.version());
+        if self.spikes.0 != version {
+            let samples = &session.samples;
+            let found = spikes(samples, 0..samples.len());
+            let times = found.iter().map(|spike| samples[spike.peak].sent);
+            self.spikes = (version, times.collect());
+        }
+        let from = self.pin.unwrap_or(self.in_view.1);
+        let mut times = self.spikes.1.iter().copied();
+        if forward {
+            times.find(|time| *time > from + 1e-6)
+        } else {
+            times.rfind(|time| *time < from - 1e-6)
+        }
+    }
+
+    pub fn jump(&mut self, session: &Session, forward: bool) {
+        if let Some(time) = self.spike(session, forward) {
+            self.go_to(time);
+        }
     }
 
     /// `highlight` is the sample pointed at in the log. Returns the one
@@ -141,10 +242,10 @@ impl Graph {
         motion: &Motion,
     ) -> Option<usize> {
         let own = rect.height() - TOP - BOTTOM;
-        let room = self.lanes.room(ui, session, own, motion);
+        let room = self.bars.room(ui, session, rect.width(), own, motion);
         let plot = Rect::from_min_max(
             rect.min + vec2(room.left.max(LEFT), TOP),
-            rect.max - vec2(RIGHT, BOTTOM + room.height),
+            rect.max - vec2(room.right.max(RIGHT), BOTTOM + room.height),
         );
         let samples = &session.samples;
         if arrived > 0 {
@@ -167,8 +268,7 @@ impl Graph {
 
         let previous_clock = self.clock.pos;
         self.run_clock(session, motion);
-        let panned = self.back.target > 0.0;
-        if panned {
+        if self.is_away() {
             // Stay on the same stretch of history while time goes on.
             let passed = self.clock.pos - previous_clock;
             self.back.pos += passed;
@@ -190,9 +290,12 @@ impl Graph {
         let range = from.saturating_sub(1)..(to + 1).min(samples.len());
         self.scale_to(&samples[range.clone()], motion);
         view.top = self.top.pos as f32;
+        self.in_view = (view.time(plot.left()), view.end);
 
         let painter = ui.painter_at(rect);
-        self.draw_scale(&painter, view, rect, palette);
+        // The lines of the rows end at the plot, to leave room for the values.
+        let right = plot.right() + RIGHT * (1.0 - room.open);
+        self.draw_scale(&painter, view, right, palette);
         let below = Rect::from_min_max(pos2(rect.left(), plot.bottom() + BOTTOM), rect.max);
         draw_clock(&painter, view, session, span, palette);
 
@@ -216,15 +319,32 @@ impl Graph {
         let hovered = response
             .hover_pos()
             .filter(|p| p.y > plot.top() - 6.0 && !response.dragged())
-            // On the names of the lanes it is about those.
+            // The names and the values of the rows are not about a moment.
             .filter(|p| p.y < below.top() || p.x > plot.left() - 6.0)
+            .filter(|p| p.x < plot.right() + RIGHT)
             .and_then(|p| nearest(samples, range, view, p.x));
-        let pointed = hovered.or(highlight);
+        if ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
+            self.ignore_pointer = false;
+        }
+        let hovered = hovered.filter(|_| !self.ignore_pointer);
+        if response.clicked()
+            && let Some(sample) = hovered.and_then(|i| samples.get(i))
+        {
+            let again = self.pin.is_some_and(|time| time == sample.sent);
+            self.pin = (!again).then_some(sample.sent);
+        }
+        let pinned = self.pin.and_then(|time| session.index_at(time));
+        let pointed = hovered.or(highlight).or(pinned);
         let time = pointed.and_then(|i| samples.get(i)).map(|s| s.sent);
         let time = time.filter(|t| (plot.left()..=plot.right() + 1.0).contains(&view.x(*t)));
-        self.lanes
+        self.bars
             .show(ui, below, &room, view, session, time, palette, motion);
-        self.draw_cursor(&painter, view, session, pointed, palette, motion);
+        // The large number tells about the pinned moment already.
+        let with_label = hovered.or(highlight).is_some();
+        let bottom = below.top() + room.height - 16.0;
+        self.draw_cursor(
+            &painter, view, session, pointed, with_label, bottom, palette, motion,
+        );
         self.controls(ui, rect, session, palette, motion);
 
         if session.is_active() && !motion.reduced {
@@ -288,7 +408,7 @@ impl Graph {
         if !response.dragged() {
             self.back.target = self.back.target.clamp(0.0, limit);
             // Close enough to now means now.
-            if self.back.target < span * 0.02 {
+            if self.back.target < span * 0.02 && self.pin.is_none() {
                 self.back.target = 0.0;
             }
         }
@@ -315,7 +435,7 @@ impl Graph {
         self.grid.fade.toward(1.0, motion, SMOOTH);
     }
 
-    fn draw_scale(&self, painter: &Painter, view: View, rect: Rect, palette: &Palette) {
+    fn draw_scale(&self, painter: &Painter, view: View, right: f32, palette: &Palette) {
         let fade = self.grid.fade.pos as f32;
         let lines = |step: f64, opacity: f32| {
             if opacity < 0.01 {
@@ -331,7 +451,7 @@ impl Graph {
                 let opacity =
                     opacity * smoothstep(view.plot.top() - 2.0, view.plot.top() + 4.0, y + 4.0);
                 let line = Stroke::new(1.0, palette.hairline.gamma_multiply(opacity));
-                painter.hline(view.plot.left()..=rect.right(), y, line);
+                painter.hline(view.plot.left()..=right, y, line);
                 let label = if i == 0 {
                     "0".to_owned()
                 } else {
@@ -355,12 +475,16 @@ impl Graph {
         }
     }
 
+    /// A line through the graph and the rows below it, down to `bottom`.
+    #[expect(clippy::too_many_arguments)]
     fn draw_cursor(
         &mut self,
         painter: &Painter,
         view: View,
         session: &Session,
         index: Option<usize>,
+        with_label: bool,
+        bottom: f32,
         palette: &Palette,
         motion: &Motion,
     ) {
@@ -387,14 +511,24 @@ impl Graph {
         let (a, b) = (time_at(at.floor() as usize), time_at(at.ceil() as usize));
         let x = view.x(a + (b - a) * at.fract());
 
-        let line = Stroke::new(1.0, palette.muted.gamma_multiply(0.7));
+        let line = Stroke::new(1.0, palette.ink.gamma_multiply(0.55));
         painter.vline(x, view.plot.top()..=view.plot.bottom(), line);
+        let rows = view.plot.bottom() + BOTTOM;
+        if bottom > rows {
+            painter.vline(x, rows..=bottom, line);
+        }
+        if self.pin.is_some_and(|time| time == sample.sent) {
+            painter.circle_filled(pos2(x, view.plot.top() - 4.0), 4.0, palette.ink);
+        }
         let (value, color) = match &sample.result {
             Ok(ms) => (format!("{} ms", format_ms(*ms)), palette.latency(*ms)),
             Err(missing) => (missing.detail(), palette.missing(missing)),
         };
         painter.circle_filled(pos2(x, y), 7.0, palette.ground);
         painter.circle_filled(pos2(x, y), 5.0, color);
+        if !with_label {
+            return;
+        }
 
         let time = session.time_of(sample);
         let value = painter.layout_no_wrap(value, theme::strong(14.0), palette.ink);
@@ -456,25 +590,93 @@ impl Graph {
             self.zoom.target = SPANS[i].ln();
         }
 
-        let panned = self.back.target > 0.0;
-        let shown = self
-            .live_shown
-            .toward(f64::from(u8::from(panned)), motion, SNAPPY);
+        // From right to left, so that nothing moves when the last one fades in.
+        let button = |place: f32| {
+            let right = spans.left() - 8.0 - place * (IconButton::SIZE + 4.0);
+            Rect::from_min_max(
+                pos2(right - IconButton::SIZE, spans.top()),
+                pos2(right, spans.bottom()),
+            )
+        };
+        let mut jump = None;
+        for forward in [true, false] {
+            let there = self.spike(session, forward).is_some();
+            let (state, place, label, none, key) = if forward {
+                let none = "No later spikes";
+                (&mut self.next, 0.0, "Next spike", none, "Shift+Right")
+            } else {
+                let none = "No earlier spikes";
+                (
+                    &mut self.previous,
+                    1.0,
+                    "Previous spike",
+                    none,
+                    "Shift+Left",
+                )
+            };
+            state.disabled = !there;
+            let hint = if there {
+                format!("{label} or loss ({key})")
+            } else {
+                none.to_owned()
+            };
+            if state
+                .show(
+                    ui,
+                    button(place),
+                    label,
+                    Surface::Tonal,
+                    1.0,
+                    palette,
+                    motion,
+                    |painter, c, color| icons::spike(painter, c, color, forward),
+                )
+                .on_hover_text(hint)
+                .clicked()
+            {
+                jump = Some(forward);
+            }
+        }
+        if let Some(forward) = jump {
+            self.jump(session, forward);
+        }
+
+        let shown = f64::from(u8::from(self.is_away()));
+        let shown = self.live_shown.toward(shown, motion, SNAPPY);
         if shown > 0.01 {
-            let label = if session.is_active() {
+            let active = session.is_active();
+            let label = if active {
                 "Back to live"
             } else {
                 "Back to end"
             };
-            let size = vec2(TextButton::width(ui, label), 32.0);
-            let right = spans.left() - 8.0 + (1.0 - shown) * 12.0;
-            let rect = Rect::from_min_size(pos2(right - size.x, spans.top()), size);
-            if self
+            let echo = if motion.reduced {
+                1.0
+            } else {
+                self.echo.pos as f32
+            };
+            let clicked = self
                 .live
-                .show(ui, rect, "live", label, shown, palette, motion)
-                .clicked()
-            {
-                self.back.target = 0.0;
+                .show(
+                    ui,
+                    button(2.0),
+                    label,
+                    Surface::Tonal,
+                    shown,
+                    palette,
+                    motion,
+                    |painter, c, color| {
+                        if active {
+                            icons::live(painter, c, color, echo);
+                        } else {
+                            icons::end(painter, c, color);
+                        }
+                    },
+                )
+                .on_hover_text(format!("{label} (Esc)"))
+                .clicked();
+            if clicked {
+                self.go_live();
             }
         }
     }

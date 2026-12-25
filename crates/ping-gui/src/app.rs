@@ -7,8 +7,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
 use eframe::egui::{
-    self, Align2, Color32, Id, Key, KeyboardShortcut, Modifiers, Rect, Stroke, StrokeKind,
-    TextEdit, ThemePreference, Ui, pos2, vec2,
+    self, Align2, Color32, Galley, Id, Key, KeyboardShortcut, Modifiers, Rect, Stroke, StrokeKind,
+    TextEdit, ThemePreference, Ui, epaint::text::LayoutJob, pos2, text::TextFormat,
+    text::TextWrapping, vec2,
 };
 use mundy::{ColorScheme, Interest, Preferences, ReducedMotion, Subscription};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,7 @@ use crate::icons;
 use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
 use crate::session::{Missing, Phase, Session, format_ms, parse_hosts};
+use crate::stretches::{self, Text, Tone};
 use crate::theme::{self, Palette};
 use crate::widgets::{
     Icon, IconButton, RollingText, RunButton, Segment, Segmented, Surface, TextButton, pill,
@@ -81,6 +83,8 @@ pub struct App {
     suggestions: Vec<TextButton>,
     latency: RollingText,
     last_shown: f32,
+    /// The large number is about another moment than the newest.
+    looking_back: bool,
 }
 
 impl App {
@@ -130,6 +134,7 @@ impl App {
             suggestions: Vec::new(),
             latency: RollingText::default(),
             last_shown: 0.0,
+            looking_back: false,
         }
     }
 
@@ -383,8 +388,35 @@ impl App {
         }
     }
 
-    /// The current latency in large type, with totals beside or below it.
-    /// Returns the height used.
+    /// Where a delay or loss at the moment that is pointed at came from, or
+    /// else what stands out in view. The short version is for when the first
+    /// does not fit.
+    fn story(&self, session: &Session, moment: Option<usize>, wide: bool) -> Option<(Text, Text)> {
+        if let Some(index) = moment {
+            let mut texts = [false, true].map(|brief| stretches::explain(session, index, brief));
+            if wide {
+                let time = session.time_of(&session.samples[index]);
+                texts[0].insert(0, (format!("{time} · "), Tone::Quiet));
+            }
+            let [full, short] = texts;
+            return Some((full, short));
+        }
+        // Losses in a row are news, unless they are told as an outage.
+        let several = session.tracks.len() > 1;
+        let told = several && session.recent_outage().is_some();
+        let sent = !matches!(
+            session.samples.last().map(|s| &s.result),
+            Some(Err(Missing::NotSent(_)))
+        );
+        if session.phase != Phase::Running || !sent || session.losing_streak() > 0 && !told {
+            return None;
+        }
+        let range = self.graph.visible(session);
+        stretches::overview(session, range, self.graph.in_view())
+    }
+
+    /// The current latency in large type, or the one that is pointed at, with
+    /// totals beside or below it. Returns the height used.
     fn summary(&mut self, ui: &Ui, rect: Rect, palette: &Palette, motion: &Motion) -> f32 {
         let Some(session) = &self.session else {
             return 0.0;
@@ -399,9 +431,16 @@ impl App {
             let font = theme::display(size * 0.56);
             crate::widgets::text_on_baseline(painter, origin, text, font, color);
         };
-        match session.samples.last().map(|s| &s.result) {
+        let moment = self.pointed.map(|p| p.0);
+        let moment = moment.filter(|i| *i < session.samples.len());
+        let sample = match moment {
+            Some(index) => session.samples.get(index),
+            None => session.samples.last(),
+        };
+        let was_looking_back = std::mem::replace(&mut self.looking_back, moment.is_some());
+        match sample.map(|s| &s.result) {
             // The last ping of a log is nothing special. The loss is.
-            Some(_) if matches!(session.phase, Phase::Opened(_)) => {
+            Some(_) if moment.is_none() && matches!(session.phase, Phase::Opened(_)) => {
                 match (session.stats.sent, session.stats.lost()) {
                     (0, _) => waiting("Nothing sent", palette.muted),
                     (_, 0) => waiting("Nothing lost", palette.ink),
@@ -414,6 +453,9 @@ impl App {
             Some(Ok(ms)) => {
                 let rising = *ms >= self.last_shown;
                 let text = format_ms(*ms);
+                if moment.is_some() || was_looking_back {
+                    self.latency.set(&text);
+                }
                 let end =
                     self.latency
                         .show(painter, origin, &text, rising, size, palette.ink, motion);
@@ -473,11 +515,25 @@ impl App {
         };
         let status = painter.layout(status, theme::text(15.0), status_color, rect.width());
         let status_height = status.size().y;
-        painter.galley(
-            pos2(rect.left() + 2.0, baseline + 14.0),
-            status,
-            status_color,
-        );
+        // It takes the room of the usual text, so that nothing below moves.
+        let at = pos2(rect.left() + 2.0, baseline + 14.0);
+        if let Some((full, short)) = self.story(session, moment, rect.width() >= 420.0) {
+            let mut story = lay_out(ui, &full, f32::INFINITY, palette);
+            if story.size().x > rect.width() - 2.0 {
+                story = lay_out(ui, &short, rect.width() - 2.0, palette);
+            }
+            if session.tracks.len() > 1 {
+                let place = Rect::from_min_size(at, story.size());
+                let id = ui.scope_id().with("story");
+                ui.interact(place, id, egui::Sense::hover()).on_hover_text(
+                    "Every router and host gets pings of its own, so one spike is only a \
+                     hint of where it came from.\nLook for a place that keeps coming back.",
+                );
+            }
+            painter.galley(at, story, palette.ink);
+        } else {
+            painter.galley(at, status, status_color);
+        }
 
         let stats = &session.stats;
         let ms = |d: Option<std::time::Duration>| {
@@ -573,8 +629,15 @@ impl App {
         let on_log = self
             .log
             .show(ui, log, session, arrived, from_graph, palette, motion);
-        self.pointed = on_graph.map(|i| (i, true)).or(on_log.map(|i| (i, false)));
-        if let Some(track) = self.graph.lanes.picked.take()
+        if self.log.went_to_newest() {
+            self.graph.unpin();
+        }
+        let pinned = self.graph.pinned().and_then(|time| session.index_at(time));
+        self.pointed = on_graph
+            .map(|i| (i, true))
+            .or(on_log.map(|i| (i, false)))
+            .or(pinned.map(|i| (i, true)));
+        if let Some(track) = self.graph.bars.picked.take()
             && track != session.shown()
             && let Some(session) = &mut self.session
         {
@@ -589,6 +652,22 @@ impl App {
             ui.request_repaint();
         }
     }
+}
+
+/// One line of text in the colours of its parts, cut off at `width`.
+fn lay_out(ui: &Ui, text: &Text, width: f32, palette: &Palette) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    for (part, tone) in text {
+        let (font, color) = match tone {
+            Tone::Plain => (theme::text(15.0), palette.ink),
+            Tone::Quiet => (theme::text(15.0), palette.muted),
+            Tone::Slow => (theme::strong(15.0), palette.slow_text),
+            Tone::Lost => (theme::strong(15.0), palette.lost),
+        };
+        job.append(part, 0.0, TextFormat::simple(font, color));
+    }
+    job.wrap = TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
 }
 
 impl eframe::App for App {
@@ -636,7 +715,25 @@ impl eframe::App for App {
         if ctx.input(|i| i.key_pressed(Key::Escape))
             && let Some(session) = &mut self.session
         {
-            session.stop();
+            // First back to what is live, so that a look back can be ended
+            // without ending the pings.
+            if self.graph.is_away() {
+                self.graph.go_live();
+            } else {
+                session.stop();
+            }
+        }
+        // Arrow keys belong to whatever has the focus.
+        if let Some(session) = &self.session
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            for (key, forward) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, key)) {
+                    self.graph.jump(session, forward);
+                } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                    self.graph.step(session, forward);
+                }
+            }
         }
 
         let window = ui.max_rect();
@@ -916,26 +1013,51 @@ mod tests {
             let noise = |i: usize| ((i as f32 * (12.9 + base)).sin() * 43_758.5).fract().abs();
             let result =
                 |i| (!lost.iter().any(|l| (l.0..l.1).contains(&i))).then(|| base + 3.0 * noise(i));
-            (0..90).map(result).collect()
+            (0..90).map(result).collect::<Vec<_>>()
+        };
+        // Delays, and the first and last of the way that they show up at.
+        let slow = |mut results: Vec<Option<f32>>, delays: &[(usize, f32)]| {
+            for (at, ms) in delays {
+                results[*at] = results[*at].map(|own| own + ms);
+            }
+            results
         };
         let host = |ip: &str| Target::new(ip, ip.parse().unwrap());
         let hop = |n, ip: &str| Target::hop(n, ip.parse().unwrap());
         Session::recorded_all(&[
-            (host("1.1.1.1"), results(7.0, &[(45, 52), (76, 79)])),
+            (
+                host("1.1.1.1"),
+                slow(
+                    results(7.0, &[(45, 52), (76, 79)]),
+                    &[(35, 24.0), (39, 31.0), (56, 18.0), (72, 22.0), (84, 41.0)],
+                ),
+            ),
             (
                 host("8.8.8.8"),
-                results(12.0, &[(45, 52), (60, 61), (76, 79)]),
+                slow(
+                    results(12.0, &[(45, 52), (60, 61), (76, 79)]),
+                    &[(35, 24.0), (39, 31.0), (72, 22.0), (84, 41.0)],
+                ),
             ),
-            (hop(1, "192.168.1.1"), results(1.0, &[(66, 69)])),
-            (hop(2, "203.0.113.1"), results(4.0, &[(45, 52)])),
+            (
+                hop(1, "192.168.1.1"),
+                slow(results(1.0, &[(66, 69)]), &[(35, 24.0)]),
+            ),
+            (
+                hop(2, "203.0.113.1"),
+                slow(
+                    results(4.0, &[(45, 52)]),
+                    &[(35, 24.0), (39, 31.0), (63, 60.0), (84, 12.0)],
+                ),
+            ),
         ])
     }
 
     #[test]
-    fn lanes_show_how_far_pings_got() {
+    fn rows_show_where_delays_and_losses_are() {
         for (theme, name) in [
-            (ThemePreference::Light, "lanes-light"),
-            (ThemePreference::Dark, "lanes-dark"),
+            (ThemePreference::Light, "bars-light"),
+            (ThemePreference::Dark, "bars-dark"),
         ] {
             let mut harness = harness([1120.0, 720.0], theme, 0);
             let session = way();
@@ -947,7 +1069,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_can_be_picked() {
+    fn a_row_can_be_picked() {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
         harness.state_mut().session = Some(way());
         harness.run_steps(90);
@@ -956,27 +1078,140 @@ mod tests {
         harness.get_by_label("Hop 2").click();
         harness.run_steps(90);
         assert_eq!(shown(&harness), "Hop 2");
-        shot(&mut harness, "lanes-hop");
-        // Pointing at a lane points at the same moment in the graph.
-        let lane = harness.get_by_label("Hop 1").rect();
-        harness.hover_at(pos2(lane.left() + 250.0, lane.center().y));
+        shot(&mut harness, "bars-hop");
+        // Pointing at the bars points at the same moment in the graph.
+        let name = harness.get_by_label("Hop 1").rect();
+        harness.hover_at(pos2(name.right() + 250.0, name.center().y));
         harness.run_steps(60);
         assert!(harness.state().pointed.is_some_and(|p| p.1));
-        shot(&mut harness, "lanes-pointed");
-        harness.hover_at(pos2(lane.left() + 40.0, lane.center().y));
+        shot(&mut harness, "bars-pointed");
+        harness.hover_at(pos2(name.right() - 20.0, name.center().y));
         harness.run_steps(60);
-        shot(&mut harness, "lanes-hint");
-        // Dragging a lane moves the graph instead of picking it.
-        harness.drag_at(pos2(300.0, lane.center().y));
+        assert!(harness.state().pointed.is_none());
+        shot(&mut harness, "bars-hint");
+        // Dragging the bars moves the graph.
+        harness.drag_at(pos2(300.0, name.center().y));
         harness.run_steps(2);
         for i in 0..20 {
-            harness.hover_at(pos2(300.0 + 12.0 * i as f32, lane.center().y));
+            harness.hover_at(pos2(300.0 + 12.0 * i as f32, name.center().y));
             harness.run_steps(1);
         }
-        harness.drop_at(pos2(540.0, lane.center().y));
+        harness.drop_at(pos2(540.0, name.center().y));
         harness.run_steps(60);
         assert_eq!(shown(&harness), "Hop 2");
         harness.get_by_label("Back to live");
+    }
+
+    /// What the text under the large number says.
+    fn story(harness: &Harness<'static, App>) -> String {
+        let app = harness.state();
+        let session = app.session.as_ref().unwrap();
+        let story = app
+            .story(session, app.pointed.map(|p| p.0), true)
+            .unwrap()
+            .0;
+        let parts: Vec<_> = story.into_iter().map(|(text, _)| text).collect();
+        parts.concat()
+    }
+
+    #[test]
+    fn spikes_can_be_gone_to() {
+        for (theme, name) in [
+            (ThemePreference::Light, "spike-light"),
+            (ThemePreference::Dark, "spike-dark"),
+        ] {
+            let mut harness = harness([1120.0, 720.0], theme, 0);
+            harness.state_mut().session = Some(way());
+            harness.run_steps(90);
+            assert!(harness.query_by_label("Back to live").is_none());
+            let mut click = |label: &str| {
+                harness.get_by_label(label).click();
+                harness.run_steps(60);
+                story(&harness)
+            };
+            // Both stretches added to this one.
+            let both = click("Previous spike");
+            assert!(both.contains("between hop 1 and hop 2 and +"), "{both}");
+            assert!(click("Previous spike").contains("Outage of 3.0 s beyond hop 2"));
+            let far = click("Previous spike");
+            assert!(far.ends_with("ms beyond hop 2"), "{far}");
+            let only = click("Previous spike");
+            assert!(only.contains("beyond hop 2, but only to 1.1.1.1"), "{only}");
+            click("Previous spike");
+            let middle = click("Previous spike");
+            assert!(middle.contains("between hop 1 and hop 2"), "{middle}");
+            shot(&mut harness, name);
+            harness.hover_at(harness.get_by_label("Next spike").rect().center());
+            harness.run_steps(60);
+            shot(&mut harness, &format!("{name}-hint"));
+            harness.get_by_label("Back to live").click();
+            harness.run_steps(90);
+            assert!(!harness.state().graph.is_away());
+        }
+    }
+
+    #[test]
+    fn keys_go_from_ping_to_ping() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().session = Some(way());
+        harness.run_steps(90);
+        let at = |h: &Harness<'static, App>| h.state().pointed.map(|p| p.0);
+        let mut press = |modifiers, key| {
+            harness.key_press_modifiers(modifiers, key);
+            harness.run_steps(60);
+            at(&harness)
+        };
+        assert_eq!(press(Modifiers::SHIFT, Key::ArrowLeft), Some(84));
+        assert_eq!(press(Modifiers::NONE, Key::ArrowLeft), Some(83));
+        assert_eq!(press(Modifiers::NONE, Key::ArrowRight), Some(84));
+        assert_eq!(press(Modifiers::SHIFT, Key::ArrowLeft), Some(76));
+        assert_eq!(press(Modifiers::SHIFT, Key::ArrowRight), Some(84));
+        // Escape only stops once there is nothing else to leave.
+        assert_eq!(press(Modifiers::NONE, Key::Escape), None);
+        let running = |h: &Harness<'static, App>| h.state().session.as_ref().unwrap().is_active();
+        assert!(running(&harness));
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(!running(&harness));
+        // In the host field they move the text cursor.
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .focus();
+        harness.run_steps(2);
+        harness.key_press(Key::ArrowLeft);
+        harness.run_steps(2);
+        assert!(at(&harness).is_none());
+    }
+
+    #[test]
+    fn a_click_pins_the_moment() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 0);
+        harness.state_mut().session = Some(way());
+        harness.run_steps(90);
+        let place = pos2(400.0, 420.0);
+        let away = pos2(400.0, 130.0);
+        let click = |h: &mut Harness<'static, App>, away| {
+            h.hover_at(place);
+            h.run_steps(2);
+            h.drag_at(place);
+            h.run_steps(1);
+            h.drop_at(place);
+            h.run_steps(2);
+            h.hover_at(away);
+            h.run_steps(60);
+        };
+        click(&mut harness, away);
+        let pinned = harness.state().pointed;
+        assert!(pinned.is_some());
+        shot(&mut harness, "pinned");
+        // It stays when another target is shown.
+        harness.get_by_label("Hop 1").click();
+        harness.run_steps(60);
+        harness.hover_at(away);
+        harness.run_steps(60);
+        assert_eq!(harness.state().pointed, pinned);
+        click(&mut harness, away);
+        assert_eq!(harness.state().pointed, None);
     }
 
     #[test]
@@ -1000,7 +1235,7 @@ mod tests {
                 break;
             }
         }
-        shot(&mut harness, "lanes-real");
+        shot(&mut harness, "bars-real");
         let (routers, pings) = session(&harness);
         assert!(
             routers > 0 && pings >= 5,
@@ -1011,16 +1246,20 @@ mod tests {
     }
 
     #[test]
-    fn small_windows_keep_the_text_about_outages() {
+    fn small_windows_have_the_rows_or_the_text() {
         for (size, name) in [
-            ([860.0, 660.0], "lanes-low"),
-            ([600.0, 900.0], "lanes-narrow"),
-            ([420.0, 660.0], "lanes-smallest"),
+            ([860.0, 660.0], "bars-low"),
+            ([600.0, 900.0], "bars-narrow"),
+            ([420.0, 660.0], "bars-smallest"),
         ] {
             let mut harness = harness(size, ThemePreference::Dark, 0);
             harness.state_mut().session = Some(way());
             harness.run_steps(90);
             shot(&mut harness, name);
+            harness.get_by_label("Previous spike").click();
+            harness.run_steps(60);
+            assert!(story(&harness).contains("beyond hop 2"));
+            shot(&mut harness, &format!("{name}-spike"));
         }
     }
 

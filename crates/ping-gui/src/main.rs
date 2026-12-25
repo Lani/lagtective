@@ -2,12 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bars;
 mod graph;
 mod icons;
-mod lanes;
 mod log;
 mod motion;
 mod session;
+mod stretches;
 mod theme;
 mod widgets;
 

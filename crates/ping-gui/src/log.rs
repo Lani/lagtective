@@ -37,6 +37,8 @@ pub struct Log {
     top_shown: Spring,
     /// On the way back to the newest ping.
     glide: Option<Spring>,
+    /// The way back was just clicked.
+    to_newest: bool,
 }
 
 struct Follow {
@@ -60,12 +62,18 @@ impl Default for Log {
             top: IconButton::default(),
             top_shown: Spring::new(0.0),
             glide: None,
+            to_newest: false,
         }
     }
 }
 
 impl Log {
     /// For the pings of another target, but with the same file.
+    /// Whether the way back to the newest ping was clicked. Reported once.
+    pub fn went_to_newest(&mut self) -> bool {
+        std::mem::take(&mut self.to_newest)
+    }
+
     pub fn restart(&mut self) {
         self.offset = 0.0;
         self.follow = None;
@@ -239,6 +247,7 @@ impl Log {
                 let mut glide = Spring::new(f64::from(self.offset.min(3.0 * list.height())));
                 glide.target = 0.0;
                 self.glide = Some(glide);
+                self.to_newest = true;
                 ui.request_repaint();
             }
         }

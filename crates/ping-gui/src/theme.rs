@@ -25,6 +25,9 @@ pub struct Palette {
     pub shadow: Color32,
     /// Latency colours, from fast to slow. See [`Palette::latency`].
     scale: [Color32; 4],
+    /// A delay that is longer than usual: bars, and text about it.
+    pub slow: Color32,
+    pub slow_text: Color32,
     pub lost: Color32,
     /// Opacity of the area below the graph line.
     pub fill: f32,
@@ -45,6 +48,8 @@ const LIGHT: Palette = Palette {
         Color32::from_rgb(0xBF, 0x74, 0x00),
         Color32::from_rgb(0xCF, 0x4A, 0x12),
     ],
+    slow: Color32::from_rgb(0xDB, 0x6A, 0x00),
+    slow_text: Color32::from_rgb(0xA8, 0x4B, 0x00),
     lost: Color32::from_rgb(0xC4, 0x1E, 0x4A),
     fill: 0.30,
 };
@@ -64,6 +69,8 @@ const DARK: Palette = Palette {
         Color32::from_rgb(0xFF, 0xB6, 0x3D),
         Color32::from_rgb(0xFF, 0x82, 0x4A),
     ],
+    slow: Color32::from_rgb(0xFF, 0xA2, 0x3D),
+    slow_text: Color32::from_rgb(0xFF, 0xA2, 0x3D),
     lost: Color32::from_rgb(0xFF, 0x5C, 0x83),
     fill: 0.42,
 };
@@ -86,6 +93,8 @@ impl Palette {
             muted: mix(l.muted, d.muted),
             shadow: mix(l.shadow, d.shadow),
             scale: std::array::from_fn(|i| mix(l.scale[i], d.scale[i])),
+            slow: mix(l.slow, d.slow),
+            slow_text: mix(l.slow_text, d.slow_text),
             lost: mix(l.lost, d.lost),
             fill: egui::lerp(l.fill..=d.fill, dark),
         }
@@ -211,6 +220,8 @@ mod tests {
                 assert!(contrast(p.muted, surface) >= 4.5);
             }
             assert!(contrast(p.lost, p.raised) >= 4.5);
+            assert!(contrast(p.slow_text, p.ground) >= 4.5);
+            assert!(contrast(p.slow, p.ground) >= 3.0);
             for c in p.scale {
                 assert!(contrast(c, p.ground) >= 3.0, "{c:?}");
             }

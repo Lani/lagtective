@@ -66,9 +66,12 @@ easy to understand, and never make the user wait for an animation.
 | Remembers the theme and the last four hosts | Done |
 | Save the log to a file, also while pinging goes on | Done |
 | Ping several hosts at once, typed with spaces between them | Done |
-| Find the nearest routers without being asked, and show in a lane for each how far pings got | Done |
+| Find the nearest routers without being asked, and show how far pings got | Done |
+| Show on which part of the way a delay was added, in a row for each and in words | Done |
+| Point at or pin a moment to compare it for all hosts and routers | Done |
+| Go to the previous or next spike or loss, and back to live, with a button or key | Done |
 | Say in words where each outage was | Done |
-| Show any host or router in the graph and the log by clicking its lane | Done |
+| Show any host or router in the graph and the log by clicking its name | Done |
 | Open a log, with the graph, the totals and a summary of the outages | Done |
 
 ## Not included
@@ -136,8 +139,11 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 | Routers up to the first public address are watched, or the second over IPv6 | That is normally the first one of the provider. Over IPv6 the user's own router has a public address |
 | Routers are called "hop 2", not "your router" or "your provider" | Addresses do not tell who owns a router: WSL adds one, and providers use private addresses too |
 | Routers are pinged directly after they are found | Sending on with a low TTL would count as loss in the log, and needs explaining. The cost is that routers that report expired TTLs but ignore pings are left out |
-| The app always looks for the routers | An outage cannot be repeated, so the way has to be watched before anyone knows it is needed. Hosts are pinged right away; the lanes follow when the routers are found |
-| Lanes below the graph, not lines in it | Colour already stands for latency, so lines in one graph could not be told apart. A graph for each would take the room of the main one |
+| The app always looks for the routers | An outage cannot be repeated, so the way has to be watched before anyone knows it is needed. Hosts are pinged right away; the rows follow when the routers are found |
+| Rows below the graph, not lines in it | Colour already stands for latency, so lines in one graph could not be told apart. A graph for each would take the room of the main one |
+| The rows show the delay each part of the way added, not the latency of each target | A delay near by shows up at everything behind it, so all rows would light up and leave it to the user to find the first |
+| A router never counts as slower than what lies behind it | Routers may answer pings late while they pass on others at full speed |
+| A spike is more than 5 ms above what is usual for that part, and more than 4 times its usual deviation. Usual is the median of the 300 pings before | Most spikes are small, and a fixed limit in ms would miss them near by and find them all the time far away |
 | The app saves only when asked, and then keeps adding | No files that nobody asked for, and a crash loses little |
 | rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
@@ -158,10 +164,15 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 - A power cut can lose up to about 10 seconds of a log, or longer if the timeout
   is longer. A crash loses about 5: lost probes that still wait for a late reply,
   and what came after them.
-- The app shows at most 8 lanes, and takes at most 4 hosts. For a log with more
+- The app shows at most 8 rows, and takes at most 4 hosts. For a log with more
   it says how many are missing.
-- In a low window there is no room for the lanes, only for the text about the
-  last outage. The other targets can then not be shown.
+- In a low window there is no room for the rows, only for the text. The other
+  targets can then not be shown.
+- Each router and host gets a ping of its own, a moment apart. So a single spike
+  can be placed wrongly, for example when it only hit one of them. The app says
+  so in a tooltip.
+- A connection that gets slow and stays that way counts as usual after a few
+  minutes.
 - The app reports an outage at the second lost ping, but names its place only
   about 6 seconds after it began, as a late reply can still come until then.
 - With several hosts, the command line keeps every result in memory until the
@@ -184,8 +195,8 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 
 Automated tests cover the schedule and what counts as lost on a simulated
 network, the statistics, real pings over loopback, reading a host from pasted
-text, writing, continuing and reading logs, finding outages and their place, the
-table of the command line, the lanes, and the app's screens
+text, writing, continuing and reading logs, finding outages and their place, where delays
+were added, the table of the command line, and the app's screens
 at several window sizes and in both themes. They must be run on Linux and Windows
 separately.
 

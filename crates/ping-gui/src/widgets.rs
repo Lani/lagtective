@@ -128,6 +128,8 @@ pub enum Surface {
 #[derive(Default)]
 pub struct IconButton {
     touch: Touch,
+    /// Shown faintly, and cannot be clicked.
+    pub disabled: bool,
 }
 
 impl IconButton {
@@ -147,15 +149,29 @@ impl IconButton {
     ) -> Response {
         // By place, as the label of a button can change.
         let id = ui.scope_id().with(("icon", rect.center().x as i32));
-        let response = ui
-            .interact(rect, id, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-        let (hover, press) = self.touch.step(&response, motion);
+        let response = ui.interact(
+            rect,
+            id,
+            if self.disabled {
+                Sense::hover()
+            } else {
+                Sense::click()
+            },
+        );
+        let response = if self.disabled {
+            response
+        } else {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        };
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, !self.disabled, label));
+        let (mut hover, press) = self.touch.step(&response, motion);
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(opacity);
         let body = rect.shrink(press * 1.5);
         let radius = pill(rect.height());
+        if self.disabled {
+            hover = 0.0;
+        }
         if surface == Surface::Floating {
             let shadow = egui::Shadow {
                 offset: [0, 4],
@@ -185,7 +201,8 @@ impl IconButton {
             Surface::Floating => palette.ink,
             _ => palette.muted.lerp_to_gamma(palette.ink, hover),
         };
-        icon(&painter, rect.center(), color);
+        let faint = if self.disabled { 0.4 } else { 1.0 };
+        icon(&painter, rect.center(), color.gamma_multiply(faint));
         focus_ring(ui, &response, palette);
         response
     }
@@ -391,6 +408,21 @@ struct Slot {
 }
 
 impl RollingText {
+    /// Change the text at once, without rolling.
+    pub fn set(&mut self, text: &str) {
+        if self.text != text {
+            self.text = text.to_owned();
+            let slots = text.chars().rev().map(|c| Slot {
+                new: c,
+                old: ' ',
+                turn: Spring::new(0.0),
+                x: Spring::new(f64::NAN),
+            });
+            self.slots = slots.collect();
+            self.end = None;
+        }
+    }
+
     /// Paint with the left end of the baseline at `pos`. Returns the right edge.
     #[expect(clippy::too_many_arguments)]
     pub fn show(
