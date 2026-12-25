@@ -7,10 +7,16 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
+mod analysis;
 mod engine;
+mod logfile;
+mod record;
 mod stats;
+pub use analysis::{Log, Outage, Run, format_span, is_gap};
+pub use logfile::{LogFile, read_log};
+pub use record::{Entry, Probe, ProbeResult, Recorder, Start};
 pub use stats::Stats;
 
 #[cfg(target_os = "linux")]
@@ -103,25 +109,38 @@ pub fn resolve(host: &str, family: Family) -> io::Result<SocketAddr> {
 
 /// Progress reported by [`run`]. `seq` counts from 1 and does not wrap.
 ///
-/// Every `Sent` is followed by one `Done`, unless the run is stopped first.
+/// Every `Sent` is followed by one `Done`, unless the run is stopped first. A
+/// `Done` with [`Outcome::TimedOut`] is followed by `Late` or `GaveUp`.
 /// Probes overlap, so events of different probes can be interleaved.
 #[derive(Debug)]
 pub enum Event<'a> {
     /// A probe is about to be sent.
-    Sent { seq: u64 },
+    Sent {
+        seq: u64,
+        at: Instant,
+        time: SystemTime,
+    },
+    /// Sending fell behind, for example because the computer slept, and this
+    /// many probes were left out before the next one.
+    Skipped { probes: u64, time: SystemTime },
     /// The probe was answered, or not within the timeout. An error means that
     /// it could not be sent, so it says nothing about the network.
     Done {
         seq: u64,
+        sent: SystemTime,
         result: &'a io::Result<Outcome>,
     },
     /// A reply to a probe that was reported as [`Outcome::TimedOut`] before.
     /// It was slow, not lost.
     Late {
         seq: u64,
+        sent: SystemTime,
         from: IpAddr,
+        ttl: Option<u8>,
         rtt: Duration,
     },
+    /// No late reply came either: the probe is lost for good.
+    GaveUp { seq: u64 },
 }
 
 /// Ping `target` until `config.count` is reached or `stop` becomes true,
@@ -150,4 +169,13 @@ pub fn run(
 /// Payload to send: 0, 1, 2 and so on.
 fn payload(config: &Config) -> impl Iterator<Item = u8> {
     (0..config.payload_size).map(|i| i as u8)
+}
+
+/// "No route to host (os error 113)" -> "No route to host"
+fn strip_os_code(err: &io::Error) -> String {
+    let text = err.to_string();
+    match text.find(" (os error") {
+        Some(end) => text[..end].to_owned(),
+        None => text,
+    }
 }

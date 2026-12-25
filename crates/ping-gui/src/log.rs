@@ -9,7 +9,7 @@ use eframe::egui::{
 
 use crate::graph::draw_mark;
 use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
-use crate::session::{Missing, Session, format_ms};
+use crate::session::{Phase, Session, format_ms};
 use crate::theme::{self, Palette};
 use crate::widgets::TextButton;
 
@@ -26,6 +26,7 @@ pub struct Log {
     follow: Option<Follow>,
     copy: TextButton,
     copied: Option<Instant>,
+    save: TextButton,
 }
 
 struct Follow {
@@ -42,6 +43,7 @@ impl Default for Log {
             follow: None,
             copy: TextButton::default(),
             copied: None,
+            save: TextButton::default(),
         }
     }
 }
@@ -207,6 +209,34 @@ impl Log {
             self.copied = Some(Instant::now());
             ui.request_repaint();
         }
+
+        // What was opened is a file already.
+        if matches!(session.phase, Phase::Opened(_)) {
+            return;
+        }
+        let path = session.saved_to();
+        let (label, hint) = match &path {
+            Some(path) if session.is_active() => {
+                let path = path.display();
+                ("Saving", format!("Every ping is added to {path}"))
+            }
+            Some(path) => ("Saved", format!("Saved to {}", path.display())),
+            None if session.is_active() => (
+                "Save",
+                "Save the log to a file, and keep adding to it while pinging".to_owned(),
+            ),
+            None => ("Save", "Save the log to a file".to_owned()),
+        };
+        let size = vec2(TextButton::width(ui, "Saving"), 30.0);
+        let button = Rect::from_min_size(button.min - vec2(size.x + 8.0, 0.0), size);
+        if self
+            .save
+            .show(ui, button, "save", label, 1.0, palette, motion)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            session.ask_where_to_save(ui.ctx());
+        }
     }
 }
 
@@ -223,7 +253,7 @@ fn draw_row(
     palette: &Palette,
 ) {
     let sample = &session.samples[index];
-    let time = session.clock(sample.sent).strftime("%H:%M:%S").to_string();
+    let time = session.time_of(sample);
     let value = match &sample.result {
         Ok(ms) => format!("{} ms", format_ms(*ms)),
         Err(missing) => missing.label().to_owned(),
@@ -270,7 +300,7 @@ fn draw_row(
         }
         Err(missing) => {
             let center = pos2(value_rect.left() - 13.0, middle);
-            let lost = matches!(missing, Missing::Lost(_));
+            let lost = missing.is_lost();
             draw_mark(&painter, center, 3.5, lost, Stroke::new(2.0, color));
         }
     }

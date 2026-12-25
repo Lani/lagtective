@@ -1,8 +1,10 @@
 //! The window: layout, input, and everything that is not graph or log.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 
 use eframe::egui::{
     self, Align2, Color32, Id, Key, KeyboardShortcut, Modifiers, Rect, Stroke, StrokeKind,
@@ -20,6 +22,7 @@ use crate::widgets::{Icon, RollingText, RunButton, Segment, Segmented, TextButto
 
 const MARGIN: f32 = 20.0;
 const FOCUS_HOST: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+const OPEN_LOG: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const MAX_RECENT: usize = 4;
 
 /// What is remembered between runs.
@@ -55,6 +58,8 @@ pub struct App {
     host: String,
     problem: Option<String>,
     session: Option<Session>,
+    /// A log that is being read on another thread.
+    opening: Option<Receiver<Result<Session, String>>>,
     /// The sample the pointer is on, and whether that is in the graph.
     pointed: Option<(usize, bool)>,
 
@@ -69,6 +74,7 @@ pub struct App {
     notice: Spring,
     run: RunButton,
     themes: Segmented,
+    open_log: TextButton,
     suggestions: Vec<TextButton>,
     latency: RollingText,
     last_shown: f32,
@@ -82,7 +88,9 @@ impl App {
             .unwrap_or_default();
         let mut app = Self::with(&cc.egui_ctx, saved);
         app.watch_system(&cc.egui_ctx);
-        if let Some(host) = host {
+        if let Some(file) = host.as_ref().map(Path::new).filter(|f| f.is_file()) {
+            app.read_log(&cc.egui_ctx, Some(file.to_owned()));
+        } else if let Some(host) = host {
             app.host = host;
             app.start(&cc.egui_ctx);
             // Opened for one host: go straight to the results.
@@ -104,6 +112,7 @@ impl App {
             _subscription: None,
             problem: None,
             session: None,
+            opening: None,
             pointed: None,
             graph: Graph::default(),
             log: Log::default(),
@@ -114,6 +123,7 @@ impl App {
             notice: Spring::new(0.0),
             run: RunButton::default(),
             themes: Segmented::default(),
+            open_log: TextButton::default(),
             suggestions: Vec::new(),
             latency: RollingText::default(),
             last_shown: 0.0,
@@ -149,6 +159,40 @@ impl App {
         self.log = Log::default();
         self.latency = RollingText::default();
         self.session = Some(Session::start(host, ctx));
+    }
+
+    /// Read a log on another thread, as it can be large. Asks for the file if
+    /// there is none given.
+    fn read_log(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+        let (tx, rx) = channel();
+        self.opening = Some(rx);
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let ask = || {
+                rfd::FileDialog::new()
+                    .set_title("Open log")
+                    .add_filter("Log (CSV)", &["csv"])
+                    .pick_file()
+            };
+            if let Some(path) = path.or_else(ask) {
+                let name = path.file_name().unwrap_or_default().display();
+                let result = Session::open(&path)
+                    .map_err(|reason| format!("Couldn’t open “{name}”: {reason}."));
+                _ = tx.send(result);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn show_log(&mut self, session: Session) {
+        self.host.clone_from(&session.host);
+        self.problem = None;
+        self.pointed = None;
+        self.graph.restart();
+        self.graph.show_all(&session);
+        self.log = Log::default();
+        self.latency = RollingText::default();
+        self.session = Some(session);
     }
 
     fn remember(&mut self, host: &str) {
@@ -353,6 +397,17 @@ impl App {
             crate::widgets::text_on_baseline(painter, origin, text, font, color);
         };
         match session.samples.last().map(|s| &s.result) {
+            // The last ping of a log is nothing special. The loss is.
+            Some(_) if matches!(session.phase, Phase::Opened(_)) => {
+                match (session.stats.sent, session.stats.lost()) {
+                    (0, _) => waiting("Nothing sent", palette.muted),
+                    (_, 0) => waiting("Nothing lost", palette.ink),
+                    _ => {
+                        let lost = format!("{:.1} % lost", session.stats.loss_percent());
+                        waiting(&lost, palette.lost);
+                    }
+                }
+            }
             Some(Ok(ms)) => {
                 let rising = *ms >= self.last_shown;
                 let text = format_ms(*ms);
@@ -378,21 +433,26 @@ impl App {
 
         let address = session.address.map(|a| a.to_string());
         let streak = session.losing_streak();
-        let not_sent = match session.samples.last().map(|s| &s.result) {
-            Some(Err(Missing::NotSent(reason))) => Some(reason),
-            _ => None,
+        let (not_sent, reporter) = match session.samples.last().map(|s| &s.result) {
+            Some(Err(Missing::NotSent(reason))) => (Some(reason), None),
+            Some(Err(Missing::Lost(_, from))) => (None, *from),
+            _ => (None, None),
         };
+        let reported = reporter.map_or(String::new(), |ip| format!(", reported by {ip}"));
         let status = match (&session.phase, address) {
             (Phase::LookingUp, _) => format!("Looking up {}", session.host),
             (Phase::Failed(reason), _) => reason.clone(),
             (Phase::Stopped, _) => "Stopped".to_owned(),
+            (Phase::Opened(summary), _) => summary.clone(),
             (Phase::Running, _) if let Some(reason) = not_sent => {
                 format!("Couldn’t send: {reason}. Check this computer’s connection.")
             }
             (Phase::Running, Some(a)) if streak > 1 => {
-                format!("{streak} pings in a row lost to {a}")
+                format!("{streak} pings in a row lost to {a}{reported}")
             }
-            (Phase::Running, Some(a)) if streak == 1 => format!("Last ping to {a} got lost"),
+            (Phase::Running, Some(a)) if streak == 1 => {
+                format!("Last ping to {a} got lost{reported}")
+            }
             (Phase::Running, Some(a)) => format!("Reply from {a}"),
             (Phase::Running, None) => String::new(),
         };
@@ -535,6 +595,23 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_shortcut(&FOCUS_HOST)) {
             ctx.memory_mut(|m| m.request_focus(Id::unique("host")));
         }
+        if let Some(Ok(result)) = self.opening.as_ref().map(Receiver::try_recv) {
+            self.opening = None;
+            match result {
+                Ok(session) => self.show_log(session),
+                Err(problem) => self.problem = Some(problem),
+            }
+        }
+        if let Some(problem) = self.session.as_ref().and_then(Session::save_problem) {
+            self.problem = Some(format!("Couldn’t save the log: {problem}."));
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if dropped.is_some() {
+            self.read_log(&ctx, dropped);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&OPEN_LOG)) {
+            self.read_log(&ctx, None);
+        }
         if ctx.input(|i| i.key_pressed(Key::Escape))
             && let Some(session) = &mut self.session
         {
@@ -555,10 +632,14 @@ impl eframe::App for App {
             window.center() + vec2(0.0, -window.height() * 0.02),
             vec2(width, 52.0),
         );
+        // In a narrow window the host field needs the room.
+        let open_width = TextButton::width(ui, "Open log");
+        let has_room = window.width() >= 640.0;
+        let left_of_themes = if has_room { open_width + 24.0 } else { 16.0 };
         let docked = Rect::from_min_max(
             window.min + vec2(MARGIN, MARGIN),
             pos2(
-                (themes.left() - 16.0).min(window.left() + MARGIN + 460.0),
+                (themes.left() - left_of_themes).min(window.left() + MARGIN + 460.0),
                 window.top() + MARGIN + 48.0,
             ),
         );
@@ -583,6 +664,19 @@ impl eframe::App for App {
         }
         self.command_bar(ui, field, &palette, &motion);
         self.theme_switch(ui, themes, &palette, &motion);
+        let shown = if has_room { 1.0 } else { 1.0 - open * 2.0 };
+        if shown > 0.0 {
+            let right = themes.left() - 8.0;
+            let rect = Rect::from_x_y_ranges(right - open_width..=right, themes.y_range());
+            if self
+                .open_log
+                .show(ui, rect, "open", "Open log", shown, &palette, &motion)
+                .on_hover_text("Look at a saved log (Ctrl+O)")
+                .clicked()
+            {
+                self.read_log(&ctx, None);
+            }
+        }
 
         if let Some(problem) = &self.problem {
             let (pos, anchor) = if open < 0.5 {
@@ -607,6 +701,12 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let palette = self.applied.unwrap_or(Palette::new(1.0));
         palette.ground.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.close();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -711,6 +811,90 @@ mod tests {
         }
     }
 
+    /// A day of pings from every 10 seconds, with two outages and a few hours
+    /// in which the computer slept.
+    fn day_log(name: &str) -> PathBuf {
+        use ping_core::{Config, Entry, LogFile, Probe, ProbeResult, Recorder};
+        let address = "93.184.215.14".parse().unwrap();
+        let config = Config {
+            interval: std::time::Duration::from_secs(10),
+            ..Config::default()
+        };
+        let (_, mut start) = Recorder::start("example.com", address, &config);
+        let first = jiff::Timestamp::from_second(1_782_640_800).unwrap();
+        if let Entry::Start(start) = &mut start {
+            start.time = first;
+        }
+        let mut entries = vec![start];
+        for (i, latency) in latencies(8640).into_iter().enumerate() {
+            if (2000..3500).contains(&i) {
+                continue;
+            }
+            let outage = (5000..5040).contains(&i) || (7000..7200).contains(&i);
+            let result = match latency {
+                Some(ms) if !outage => ProbeResult::Reply {
+                    from: address,
+                    rtt: std::time::Duration::from_secs_f32(ms / 1000.0),
+                    ttl: Some(54),
+                    late: false,
+                },
+                _ => ProbeResult::Unreachable {
+                    from: "10.0.0.1".parse().ok(),
+                    reason: "Host is unreachable".into(),
+                },
+            };
+            entries.push(Entry::Probe(Probe {
+                seq: i as u64 + 1,
+                time: first + jiff::SignedDuration::from_secs(10 * i as i64),
+                result,
+            }));
+        }
+        let path = std::env::temp_dir().join(format!("ping-gui-{}-{name}.csv", std::process::id()));
+        let mut file = LogFile::create(&path).unwrap();
+        file.write(&entries);
+        file.close().unwrap();
+        path
+    }
+
+    #[test]
+    fn an_opened_log_is_shown_whole() {
+        let path = day_log("day");
+        let session = Session::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.get_by_label("Open log");
+        harness.state_mut().show_log(session.unwrap());
+        harness.run_steps(90);
+        // It is a file already, and not running.
+        assert!(harness.query_by_label("Save").is_none());
+        harness.get_by_label("Start");
+        shot(&mut harness, "log-light");
+        harness.hover_at(pos2(690.0, 500.0));
+        harness.run_steps(60);
+        shot(&mut harness, "log-hover");
+        harness.set_size(egui::vec2(420.0, 660.0));
+        harness.run_steps(90);
+        shot(&mut harness, "log-smallest");
+    }
+
+    #[test]
+    fn a_file_that_is_no_log_is_reported() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 0);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let ctx = harness.ctx.clone();
+        harness.state_mut().read_log(&ctx, Some(path));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while harness.state().problem.is_none() && std::time::Instant::now() < deadline {
+            harness.run_steps(1);
+        }
+        let problem = harness.state().problem.clone().unwrap();
+        assert!(
+            problem.starts_with("Couldn’t open “Cargo.toml”"),
+            "{problem}"
+        );
+        shot(&mut harness, "log-problem");
+    }
+
     #[test]
     fn graph_and_log_point_at_the_same_ping() {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 200);
@@ -719,11 +903,9 @@ mod tests {
         let (index, on_graph) = harness.state().pointed.unwrap();
         assert!(on_graph);
         let session = harness.state().session.as_ref().unwrap();
-        let time = session
-            .clock(session.samples[index].sent)
-            .strftime("%H:%M:%S");
+        let time = session.time_of(&session.samples[index]);
         // The log scrolled there by itself.
-        harness.get_by_label_contains(&time.to_string());
+        harness.get_by_label_contains(&time);
         shot(&mut harness, "hover");
     }
 

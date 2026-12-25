@@ -43,6 +43,7 @@ colour has a light and a dark value, and the palette fades between them.
 - Never rely on colour alone: a loss also has a cross and the words "No reply".
 - Only the network can lose a ping. One that this computer could not send is
   `muted`, with a dash and the words "Not sent".
+- The line and the bands stop at a gap, for example when the computer slept.
 - Text contrast is at least 4.5:1 and marks at least 3:1. A test in `theme.rs`
   checks this; add new roles to it.
 - The one exception to rule 2 is selected text in a field, which is teal.
@@ -55,7 +56,7 @@ One variable font, Google Sans Flex, in three voices:
 |---|---|---|
 | `theme::text` | Regular | Reading text, labels, times |
 | `theme::strong` | Semibold | Values, button labels, panel titles |
-| `theme::display` | Large and rounded | The current latency and the start headline only |
+| `theme::display` | Large and rounded | The current latency, or the loss of an opened log, and the start headline only |
 
 | Size | Use for |
 |---|---|
@@ -79,6 +80,8 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
   blur 4 for thumbs; 4, 16–20 for tooltips and the field; 6, 28 for panels.
 - No cards around things that already stand apart. No decorative gradients; the
   shading below the graph line is data.
+- "Open log" sits left of the theme switch. Below 640 wide it is only on the start
+  screen; Ctrl+O and dropping a file work everywhere.
 - The smallest window is 420 × 660. Below 860 wide the log moves under the
   graph, and when the area next to it is below 640 the totals move under the
   large number.
@@ -124,12 +127,14 @@ visible label needs a tooltip.
 3. Use `Touch` for hover and press.
 4. Call `focus_ring`, and work with Tab, Space and Enter.
 5. Set `widget_info` with a role and a label, for screen readers and tests.
-6. Keep its size when its label changes ("Copy" and "Copied").
+6. Keep its size when its label changes ("Copy" and "Copied"; "Save", "Saving"
+   and "Saved").
 
 ## Dialogs and messages
 
-There are no dialogs yet. These rules are for the first one, and have not been
-tried in practice.
+To pick a file, use the system's own dialog, on a thread of its own. There are no
+other dialogs yet. These rules are for the first one, and have not been tried in
+practice.
 
 - First try without: report problems next to their cause, confirm in place (the
   button says "Copied"), and offer undo instead of asking "Are you sure?".

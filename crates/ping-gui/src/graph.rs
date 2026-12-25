@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
-use crate::session::{Missing, Phase, Sample, Session, format_ms};
+use crate::session::{Phase, Sample, Session, format_ms};
 use crate::theme::{self, Palette};
 use crate::widgets::{Segment, Segmented, TextButton, pill};
 
@@ -107,6 +107,16 @@ impl Graph {
         let zoom = self.zoom;
         *self = Self::default();
         self.zoom = zoom;
+    }
+
+    /// Fit all of a session that is over, as far as zooming out goes.
+    pub fn show_all(&mut self, session: &Session) {
+        let first = session.samples.first().map_or(0.0, |s| s.sent);
+        let last = session.samples.last().map_or(0.0, |s| s.sent);
+        let (min, max) = SPAN_LIMITS;
+        let span = ((last - first) * 1.03).clamp(min, max);
+        self.clock.jump(last);
+        self.zoom.jump(span.ln());
     }
 
     /// `highlight` is the sample pointed at in the log. Returns the one
@@ -367,12 +377,12 @@ impl Graph {
         painter.vline(x, view.plot.top()..=view.plot.bottom(), line);
         let (value, color) = match &sample.result {
             Ok(ms) => (format!("{} ms", format_ms(*ms)), palette.latency(*ms)),
-            Err(missing) => (missing.label().to_owned(), palette.missing(missing)),
+            Err(missing) => (missing.detail(), palette.missing(missing)),
         };
         painter.circle_filled(pos2(x, y), 7.0, palette.ground);
         painter.circle_filled(pos2(x, y), 5.0, color);
 
-        let time = session.clock(sample.sent).strftime("%H:%M:%S").to_string();
+        let time = session.time_of(sample);
         let value = painter.layout_no_wrap(value, theme::strong(14.0), palette.ink);
         let time = painter.layout_no_wrap(time, theme::text(12.5), palette.muted);
         let size = vec2(value.size().x + time.size().x + 38.0, 32.0);
@@ -518,10 +528,13 @@ fn draw_clock(painter: &Painter, view: View, session: &Session, span: f64, palet
         let opacity = view.edge(x - 24.0) * (1.0 - smoothstep(-24.0, 4.0, x - view.plot.right()));
         if opacity > 0.01 {
             // Rounding hides that the start has a fraction of a second.
+            let clock = session.clock(time + 0.001);
+            let midnight = step >= 600.0 && clock.hour() == 0 && clock.minute() == 0;
+            let format = if midnight { "%-d %b" } else { format };
             painter.text(
                 pos2(x, view.plot.bottom() + 20.0),
                 Align2::CENTER_CENTER,
-                session.clock(time + 0.001).strftime(format).to_string(),
+                clock.strftime(format).to_string(),
                 theme::text(12.0),
                 palette.muted.gamma_multiply(opacity),
             );
@@ -546,12 +559,13 @@ fn draw_losses(
             i += 1;
             continue;
         };
-        let lost = matches!(missing, Missing::Lost(_));
+        let lost = missing.is_lost();
         let color = palette.missing(missing);
         let first = i;
         while i < range.end
             && let Err(other) = &samples[i].result
-            && matches!(other, Missing::Lost(_)) == lost
+            && other.is_lost() == lost
+            && (i == first || !samples[i].after_gap)
         {
             i += 1;
         }
@@ -631,6 +645,10 @@ fn draw_line(
             i += 1;
             continue;
         };
+        // Nothing is known about a gap, so do not draw a line across it.
+        if samples[i].after_gap {
+            runs.push(Vec::new());
+        }
         let run = runs.last_mut().expect("starts with one run");
         let point = |i: usize, ms: f32| pos2(view.x(samples[i].sent), view.y(ms));
         if !dense {
@@ -640,7 +658,11 @@ fn draw_line(
         }
         let bucket = (samples[i].sent / slice).floor();
         let (mut low, mut high) = ((i, ms), (i, ms));
-        while i < range.end && (samples[i].sent / slice).floor() == bucket {
+        let first = i;
+        while i < range.end
+            && (samples[i].sent / slice).floor() == bucket
+            && (i == first || !samples[i].after_gap)
+        {
             let Ok(ms) = samples[i].result else { break };
             if ms < low.1 {
                 low = (i, ms);

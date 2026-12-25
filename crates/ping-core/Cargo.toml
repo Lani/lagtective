@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+csv = "1.4.0"
+jiff = "1.1.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 

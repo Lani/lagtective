@@ -269,7 +269,7 @@ fn error_answer(err: libc::sock_extended_err, from: Option<IpAddr>) -> Answer {
     } else {
         Outcome::Unreachable {
             from,
-            reason: strip_os_code(&os_error),
+            reason: crate::strip_os_code(&os_error),
         }
     })
 }
@@ -284,15 +284,6 @@ fn echo_request(v6: bool, payload: impl Iterator<Item = u8>) -> Vec<u8> {
 fn parse_seq(packet: &[u8]) -> Option<u16> {
     let header = packet.get(..HEADER_LEN)?;
     Some(u16::from_be_bytes([header[6], header[7]]))
-}
-
-/// "No route to host (os error 113)" -> "No route to host"
-fn strip_os_code(err: &io::Error) -> String {
-    let text = err.to_string();
-    match text.find(" (os error") {
-        Some(end) => text[..end].to_owned(),
-        None => text,
-    }
 }
 
 /// # Safety

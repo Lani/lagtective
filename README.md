@@ -24,7 +24,7 @@ was built this way and what is still open.
 cargo run --release -p ping-gui
 ```
 
-Add `-- example.com` to start pinging right away. Use `--release`: a debug
+Add `-- example.com` to start pinging right away, or `-- log.csv` to open a log. Use `--release`: a debug
 build is noticeably less smooth.
 
 - The graph and the log are linked: point at one and the other follows.
@@ -33,8 +33,12 @@ build is noticeably less smooth.
   (fast) to orange (slow).
 - Grey bands with a dash are pings that this computer could not send. They do not
   count as lost.
+- "Save" writes the log to a file, and keeps adding to it while pinging.
+- "Open log", Ctrl+O or dropping a file on the window shows a saved log.
 - Enter starts, Esc stops, Ctrl+L goes to the host field.
 - The theme follows the system unless you pick one, and so does reduced motion.
+
+The dialogs for files need a desktop portal on Linux, which most desktops have.
 
 On Linux it needs Wayland or X11 and a graphics driver. A bare WSL install has
 neither. On Fedora:
@@ -85,6 +89,7 @@ Then run the `cargo` commands above.
 
 ```
 ping-tool [OPTIONS] <HOST>
+ping-tool --analyze <FILE>
 ```
 
 | Option | Meaning | Default |
@@ -95,6 +100,10 @@ ping-tool [OPTIONS] <HOST>
 | `-s`, `--size` | Payload size in bytes | 56 |
 | `-t`, `--ttl` | Outgoing TTL / hop limit | 64 |
 | `-4`, `-6` | Use IPv4 or IPv6 only | either |
+| `-l`, `--log` | Also write every result to this file | no log |
+| `-a`, `--analyze` | Show what a log says, instead of pinging | |
+
+Every line starts with the local time at which the probe was sent.
 
 Exit codes: 0 = got replies in time, 1 = did not, 2 = error, also if nothing
 could be sent.
@@ -114,6 +123,47 @@ last one it waits up to 4 seconds past the timeout for late replies. Ctrl+C ends
 it at once and leaves out probes that have no result yet.
 
 Over IPv6, Windows does not report the reply TTL.
+
+## Logs
+
+```bash
+ping-tool --log connection.csv 1.1.1.1
+ping-tool --analyze connection.csv
+```
+
+The analysis shows the loss, the latencies, and when each outage began and how
+long it lasted. The app opens the same files.
+
+A log is a CSV file with one line per probe:
+
+| Column | Contents |
+|---|---|
+| `time_utc` | When the probe was sent, in UTC |
+| `host`, `address` | What was pinged |
+| `seq` | Number of the probe, from 1 |
+| `result` | See below |
+| `latency_ms` | For `reply` and `late` |
+| `reply_ttl` | TTL of the reply, if the system reports it |
+| `from` | Who replied, or who reported the problem |
+| `detail` | Settings, reasons and explanations |
+
+| `result` | Meaning |
+|---|---|
+| `reply`, `late` | Answered within the timeout, or after it |
+| `lost` | No answer |
+| `unreachable`, `ttl_expired` | The network reported a problem; counts as loss |
+| `not_sent` | A problem on this computer; does not count as loss |
+| `unfinished` | Stopped before the timeout; does not count |
+| `start`, `stop` | Begin and end of a run, with its settings and totals |
+| `skipped`, `clock_change` | The computer slept, was too busy, or its clock was set |
+
+- A lost probe is written once no late reply can come any more, 4 seconds after
+  the timeout, and what follows it waits until then.
+- An existing log is added to. Other files are left alone.
+- If a spreadsheet shows everything in one column, or latencies as dates, it
+  expects other separators. In Excel, use Data > From Text/CSV and choose comma
+  as the delimiter and English as the locale. Do not save over the original:
+  the result may no longer open here.
 
 ## Licenses
 

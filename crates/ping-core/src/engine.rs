@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{Config, Event, Outcome, Stats};
 
@@ -15,7 +15,8 @@ use crate::{Config, Event, Outcome, Stats};
 const MAX_OPEN: usize = 4096;
 
 /// How far sending may fall behind and still make up for it. After a longer
-/// pause, such as the computer sleeping, the missed probes are skipped.
+/// pause, such as the computer sleeping, the missed probes are skipped. With
+/// longer intervals, being less than one probe behind is not a pause.
 const CATCH_UP: Duration = Duration::from_millis(100);
 
 /// How often to look at `stop`.
@@ -25,6 +26,11 @@ const STOP_CHECK: Duration = Duration::from_millis(50);
 pub(crate) trait Transport {
     fn now(&self) -> Instant {
         Instant::now()
+    }
+
+    /// The time on the clock, which can be set or corrected at any moment.
+    fn time(&self) -> SystemTime {
+        SystemTime::now()
     }
 
     /// Send a request without waiting for the answer. An error means that it
@@ -54,23 +60,26 @@ pub(crate) enum Answer {
     NotSent(io::Error),
 }
 
+/// When a probe was sent.
+#[derive(Clone, Copy)]
+struct Sent {
+    at: Instant,
+    time: SystemTime,
+}
+
 struct Report<F> {
     stats: Stats,
     on_event: F,
 }
 
 impl<F: FnMut(Event)> Report<F> {
-    fn done(&mut self, seq: u64, result: io::Result<Outcome>) {
+    fn done(&mut self, seq: u64, sent: SystemTime, result: io::Result<Outcome>) {
         self.stats.record(&result);
         (self.on_event)(Event::Done {
             seq,
+            sent,
             result: &result,
         });
-    }
-
-    fn late(&mut self, seq: u64, from: IpAddr, rtt: Duration) {
-        self.stats.record_late(rtt);
-        (self.on_event)(Event::Late { seq, from, rtt });
     }
 }
 
@@ -84,9 +93,9 @@ pub(crate) fn run(
         stats: Stats::default(),
         on_event,
     };
-    // When the probes were sent whose replies are still of interest. They time
-    // out in the same order.
-    let mut open = BTreeMap::<u64, Instant>::new();
+    // The probes whose replies are still of interest. They time out in the same
+    // order.
+    let mut open = BTreeMap::<u64, Sent>::new();
     // Probes before this one have timed out.
     let mut in_time = 1;
     let mut last = 0;
@@ -102,26 +111,40 @@ pub(crate) fn run(
             && let Some(oldest) = open.first_entry()
             && *oldest.key() < in_time
         {
-            oldest.remove();
+            let (seq, _) = oldest.remove_entry();
+            (report.on_event)(Event::GaveUp { seq });
         }
         let may_send = more && open.len() < MAX_OPEN;
 
         let now = transport.now();
         if may_send && now >= next {
+            let behind = now - next;
+            if behind > CATCH_UP.max(config.interval) && !config.interval.is_zero() {
+                let probes = (behind.as_nanos() / config.interval.as_nanos()) as u64;
+                let time = transport.time();
+                (report.on_event)(Event::Skipped { probes, time });
+                next = now;
+            }
             last += 1;
-            (report.on_event)(Event::Sent { seq: last });
-            let sent = transport.now();
+            let (at, time) = (transport.now(), transport.time());
+            (report.on_event)(Event::Sent {
+                seq: last,
+                at,
+                time,
+            });
+            // What handled the event may have taken its time.
+            let sent = Sent {
+                at: transport.now(),
+                time,
+            };
             // The ICMP sequence field is 16 bits wide, so it wraps.
             match transport.send(last as u16) {
                 Ok(()) => {
                     open.insert(last, sent);
                 }
-                Err(e) => report.done(last, Err(e)),
+                Err(e) => report.done(last, time, Err(e)),
             }
             next += config.interval;
-            if next + CATCH_UP < now {
-                next = now + config.interval;
-            }
         }
 
         let mut until = now + STOP_CHECK;
@@ -129,10 +152,10 @@ pub(crate) fn run(
             until = until.min(next);
         }
         if let Some(sent) = open.values().next() {
-            until = until.min(*sent + config.timeout + config.late_window);
+            until = until.min(sent.at + config.timeout + config.late_window);
         }
         if let Some((_, sent)) = open.range(in_time..).next() {
-            until = until.min(*sent + config.timeout);
+            until = until.min(sent.at + config.timeout);
         }
         let (at, arrivals) = transport.wait(until)?;
 
@@ -145,7 +168,7 @@ pub(crate) fn run(
                 continue;
             };
             let timed_out = seq < in_time;
-            let rtt = arrival.at.saturating_duration_since(sent);
+            let rtt = arrival.at.saturating_duration_since(sent.at);
             match arrival.answer {
                 Answer::Reply { from, ttl, bytes } => {
                     if !timed_out && rtt <= config.timeout {
@@ -155,31 +178,39 @@ pub(crate) fn run(
                             ttl,
                             bytes,
                         };
-                        report.done(seq, Ok(reply));
+                        report.done(seq, sent.time, Ok(reply));
                     } else {
                         if !timed_out {
-                            report.done(seq, Ok(Outcome::TimedOut));
+                            report.done(seq, sent.time, Ok(Outcome::TimedOut));
                         }
-                        report.late(seq, from, rtt);
+                        report.stats.record_late(rtt);
+                        (report.on_event)(Event::Late {
+                            seq,
+                            sent: sent.time,
+                            from,
+                            ttl,
+                            rtt,
+                        });
                     }
                 }
                 // Already reported as lost, and this does not change that.
-                _ if timed_out => {}
-                Answer::Rejected(outcome) => report.done(seq, Ok(outcome)),
-                Answer::NotSent(e) => report.done(seq, Err(e)),
+                _ if timed_out => (report.on_event)(Event::GaveUp { seq }),
+                Answer::Rejected(outcome) => report.done(seq, sent.time, Ok(outcome)),
+                Answer::NotSent(e) => report.done(seq, sent.time, Err(e)),
             }
         }
 
         while let Some((&seq, &sent)) = open.range(in_time..).next()
-            && at >= sent + config.timeout
+            && at >= sent.at + config.timeout
         {
             in_time = seq + 1;
-            report.done(seq, Ok(Outcome::TimedOut));
+            report.done(seq, sent.time, Ok(Outcome::TimedOut));
         }
         while let Some(oldest) = open.first_entry()
-            && at >= *oldest.get() + config.timeout + config.late_window
+            && at >= oldest.get().at + config.timeout + config.late_window
         {
-            oldest.remove();
+            let (seq, _) = oldest.remove_entry();
+            (report.on_event)(Event::GaveUp { seq });
         }
     }
     Ok(report.stats)
@@ -236,8 +267,10 @@ mod tests {
             let mut events = Vec::new();
             let stats = run(self, config, &AtomicBool::new(false), |event| {
                 events.push(match event {
-                    Event::Sent { seq } => format!("sent {seq}"),
-                    Event::Done { seq, result } => match result {
+                    Event::Sent { seq, .. } => format!("sent {seq}"),
+                    Event::Skipped { probes, .. } => format!("skipped {probes}"),
+                    Event::GaveUp { seq } => format!("gave up {seq}"),
+                    Event::Done { seq, result, .. } => match result {
                         Ok(Outcome::Reply { rtt, .. }) => format!("reply {seq} {rtt:?}"),
                         Ok(Outcome::TimedOut) => format!("timeout {seq}"),
                         Ok(_) => format!("rejected {seq}"),
@@ -324,7 +357,7 @@ mod tests {
         let late_window = Config::default().late_window.as_millis() as u64;
         let (stats, events) = Simulated::new(|_| Fate::ReplyAfter(1000 + late_window + 1))
             .run(&config(1, 1000, 1000));
-        assert_eq!(events, ["sent 1", "timeout 1"]);
+        assert_eq!(events, ["sent 1", "timeout 1", "gave up 1"]);
         assert_eq!(stats.loss_percent(), 100.0);
     }
 
@@ -365,7 +398,9 @@ mod tests {
     fn probes_missed_while_asleep_are_skipped() {
         let mut network = Simulated::new(|_| Fate::ReplyAfter(8));
         network.sleep = Some((2500, 60_000));
-        let (stats, _) = network.run(&config(5, 1000, 1000));
+        let (stats, events) = network.run(&config(5, 1000, 1000));
+        // Those due at 3 to 59 seconds.
+        assert!(events.contains(&"skipped 57".to_owned()));
         assert_eq!(network.sent_at, [0, 1000, 2000, 60_000, 61_000]);
         assert_eq!(stats.received, 5);
     }
@@ -382,7 +417,10 @@ mod tests {
         let mut network = Simulated::new(|_| Fate::Lost);
         let stop = AtomicBool::new(false);
         let stats = run(&mut network, &config(9, 1000, 60_000), &stop, |event| {
-            stop.store(matches!(event, Event::Sent { seq: 3 }), Ordering::Relaxed);
+            stop.store(
+                matches!(event, Event::Sent { seq: 3, .. }),
+                Ordering::Relaxed,
+            );
         });
         assert_eq!(stats.unwrap().sent, 0);
         assert!(network.now - network.start < ms(2100));

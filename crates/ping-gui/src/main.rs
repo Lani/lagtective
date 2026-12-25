@@ -11,7 +11,8 @@ mod widgets;
 
 use eframe::{egui, egui_wgpu, wgpu};
 
-/// Usage: `ping-gui [HOST]`. With a host it starts right away.
+/// Usage: `ping-gui [HOST | LOG]`. With a host it starts right away, and with
+/// the file of a log it shows that.
 fn main() -> eframe::Result {
     let host = std::env::args().nth(1);
     let mut options = eframe::NativeOptions {

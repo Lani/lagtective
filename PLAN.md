@@ -11,7 +11,7 @@ next. Tick off tasks as they are finished, and move lasting decisions to the PRD
 | Step | Status |
 |---|---|
 | 1. Count correctly | Done, 2026-12-25 |
-| 2. Write a log file | Not started |
+| 2. Write a log file | Done, 2026-12-25 |
 | 3. Show where the fault is | Not started |
 
 ## Step 1: Count correctly
@@ -34,21 +34,21 @@ Problems found in the review:
 
 ## Step 2: Write a log file
 
-- [ ] Write each result as it happens, so a crash or power cut loses little
-- [ ] Pick a format: CSV opens in a spreadsheet, JSON Lines is easier to extend
-- [ ] Per probe: UTC time with milliseconds, sequence number, target name and
+- [x] Write each result as it happens, so a crash or power cut loses little
+- [x] Pick a format: CSV, as it opens in a spreadsheet
+- [x] Per probe: UTC time with milliseconds, sequence number, target name and
       address, result, latency, reply TTL, and the address that reported an error
-- [ ] Per run: tool version, operating system, interval, timeout, late window,
+- [x] Per run: tool version, operating system, interval, timeout, late window,
       size, TTL, time zone, start and end
-- [ ] Read the clock for every probe. The app works times out from the start
-      time, which should drift on Linux when the computer sleeps (not tested)
-- [ ] A late reply comes after its probe was reported as timed out: decide
-      whether it gets a line of its own or the line is held back until then
-- [ ] Mark gaps when the computer slept or the tool could not keep up
-- [ ] Command line: an option for the log file, and times in the normal output
-- [ ] Command line: do not crash when the output is closed early (`| head`), and
+- [x] Read the clock for every probe, as counting from the start goes wrong on
+      Linux when the computer sleeps
+- [x] One line per probe: a lost one is held back until no late reply can come
+- [x] Mark gaps when the computer slept or the tool could not keep up
+- [x] Command line: an option for the log file, and times in the normal output
+- [x] Command line: do not crash when the output is closed early (`| head`), and
       print the summary on SIGTERM too
-- [ ] App: save the log, and show which router reported an error
+- [x] App: save the log, and show which router reported an error
+- [x] Load a log to analyse it, in the command line and the app
 
 ## Step 3: Show where the fault is
 
@@ -59,7 +59,8 @@ several at the same time shows where.
 - [ ] Suggest the targets: the user's own router, the ISP's first hop, and one or
       two outside hosts
 - [ ] Find the first hop by raising the TTL, as traceroute does
-- [ ] List outages with start, end, duration and which targets were affected
+- [ ] Show which targets each outage affected. `--analyze` already lists the start
+      and duration for one target
 - [ ] Say in the report that routers may limit or ignore pings, so loss at one
       hop proves nothing if the hosts beyond it answer
 - [ ] Decide how several targets look in the app, following

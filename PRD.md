@@ -41,6 +41,8 @@ CI yet. The current goal is a log that holds up with an ISP, see
 | Set count, interval, timeout, size, TTL and IP version | Done |
 | Summary at the end, also after Ctrl+C | Done |
 | Exit codes that scripts can use | Done |
+| Write every result to a log file | Done |
+| Analyse a log: loss, latencies, and when outages began and how long they lasted | Done |
 
 ### Desktop app (`ping-gui`)
 
@@ -58,6 +60,8 @@ easy to understand, and never make the user wait for an animation.
 | Fast, physics-based motion that respects the reduced motion setting | Done |
 | Start by typing, pasting a web address, or picking a recent host | Done |
 | Remembers the theme and the last four hosts | Done |
+| Save the log to a file, also while pinging goes on | Done |
+| Open a log, with the graph, the totals and a summary of the outages | Done |
 
 ## Not included
 
@@ -67,8 +71,10 @@ so check with the owner before building one.
 - Settings in the app. It always sends 56 bytes once a second and waits one
   second for each reply; only the command line can change this.
 - More than one host at a time.
-- Saving or exporting results, other than copying the log. Closing the app or
-  starting a new ping discards them.
+- Saving without being asked. Closing the app or starting a new ping discards
+  results that were not saved.
+- A list of outages in the app. It shows how many there were and the longest; the
+  command line lists them all.
 - Alerts, traceroute and running in the background.
 - macOS. `ping-core` refuses to compile on anything but Linux and Windows.
 - Installers, signed builds, automatic updates and CI.
@@ -87,6 +93,9 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 - `engine.rs` decides when to send and what counts as lost. The backends only
   send and collect, so the rules are the same on both systems and can be tested
   with a simulated clock.
+- `record.rs` turns those events into log entries with final results,
+  `logfile.rs` writes and reads them, and `analysis.rs` finds the outages. Both
+  front ends use all three.
 - The app calls it on a background thread (`session.rs`), which passes results
   to the window over a channel. The app needs `Sent` to draw a ping that is
   still waiting for its reply.
@@ -102,8 +111,16 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 | Replies are recognised for 4 seconds after the timeout | To an ISP, slow and lost are different faults. The timeout is still reported right away and corrected if a reply comes |
 | Probes that could not be sent are left out of the loss | They say nothing about the network |
 | Expired TTLs and unreachable hosts count as loss | The probe was sent and did not arrive |
-| Missed probes are skipped after a pause of more than 0.1 seconds | Otherwise a computer waking from sleep would send a burst |
+| Missed probes are skipped, and marked in the log, when more than one interval behind | Otherwise a computer waking from sleep would send a burst |
 | Windows requests are asynchronous, and the timeout is applied in `engine.rs` | Windows rounds short timeouts to about half a second |
+| Logs are CSV | Support staff can open it in a spreadsheet. JSON Lines would be easier to extend, but few can read it |
+| One line per probe, held back until the result is final | A second line for a late reply would make counting lines give a wrong loss |
+| Settings, gaps and totals are lines with the same columns | Comments or a second table would break filters and other tools |
+| Times in the log are UTC, with the time zone at the start | Can be compared with the logs of an ISP, whatever its time zone |
+| A log is written on a thread of its own | A slow disk would add to the latencies |
+| An outage is two or more probes in a row lost | A single loss is common and rarely noticed. It ends when the next answered probe was sent |
+| The app saves only when asked, and then keeps adding | No files that nobody asked for, and a crash loses little |
+| rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
 | Controls drawn by the app itself | Stock egui controls look like a developer tool |
 | Direct3D 12 on Windows | Vulkan, which would be picked first, crashed inside Intel's driver. Set `WGPU_BACKEND` to try another |
@@ -119,6 +136,12 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
   on early, and with a very long timeout and short interval sending slows down.
 - Reply times are taken when the program handles the reply, not when the network
   card receives it, so a very busy computer can add to them.
+- A power cut can lose up to about 10 seconds of a log, or longer if the timeout
+  is longer. A crash loses about 5: lost probes that still wait for a late reply,
+  and what came after them.
+- If a log covers several hosts, the app shows the one with the most pings.
+- If writing a log fails, for example because the disk is full, it is reported
+  and not tried again.
 - A probe that is under way when the computer goes to sleep may count as lost.
 - A host name is looked up once, at the start. The first address is used, and
   the app has no way to choose between IPv4 and IPv6.
@@ -131,19 +154,26 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 
 Automated tests cover the schedule and what counts as lost on a simulated
 network, the statistics, real pings over loopback, reading a host from pasted
-text, and the app's screens at several window sizes and in both themes. They must
-be run on Linux and Windows separately.
+text, writing, continuing and reading logs, finding outages, and the app's screens
+at several window sizes and in both themes. They must be run on Linux and Windows
+separately.
 
 Timeouts, expired TTLs, unreachable hosts reported by a router, unknown host
 names and missing routes were tried by hand with the command-line tool on both
 systems, and Ctrl+C on Linux. So were late replies, by setting a timeout shorter
 than the latency.
 
+Logs were also tried by hand with the command-line tool: an outage, killing the
+program, a closed pipe and SIGTERM on Linux, and late replies on both systems.
+
 Not checked:
 
 - A normal Linux desktop. On Linux the app has only been run under WSL.
 - IPv6 beyond loopback, because the development machine has no IPv6 connection.
 - Ctrl+C in the command-line tool on Windows.
+- The app's file dialogs, and dropping a file on the window.
+- A log across real sleep. Tests only imitate it.
+- Opening a log in Excel.
 
 ## Open questions for the owner
 

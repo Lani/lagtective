@@ -15,7 +15,7 @@ fn assert_replies(host: &str, payload_size: usize) {
     };
     let mut replies = Vec::new();
     let stats = run(target, &config, &AtomicBool::new(false), |event| {
-        let Event::Done { seq, result } = event else {
+        let Event::Done { seq, result, .. } = event else {
             return;
         };
         match result {
@@ -81,7 +81,7 @@ fn stops_when_asked() {
     };
     let stop = AtomicBool::new(false);
     let stats = run(target, &config, &stop, |event| {
-        if let Event::Sent { seq: 3 } = event {
+        if let Event::Sent { seq: 3, .. } = event {
             stop.store(true, Ordering::Relaxed);
         }
     })

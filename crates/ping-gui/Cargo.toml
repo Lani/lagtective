@@ -9,6 +9,7 @@ eframe = { version = "0.38.1", features = ["persistence"] }
 jiff = "1.1.1"
 mundy = { version = "0.2.3", default-features = false, features = ["async-io", "callback", "color-scheme", "reduced-motion"] }
 ping-core = { path = "../ping-core" }
+rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]

@@ -104,7 +104,7 @@ impl Palette {
     /// Only a loss is the network's doing, so only that stands out.
     pub fn missing(&self, missing: &Missing) -> Color32 {
         match missing {
-            Missing::Lost(_) => self.lost,
+            Missing::Lost(..) => self.lost,
             Missing::NotSent(_) => self.muted,
         }
     }
