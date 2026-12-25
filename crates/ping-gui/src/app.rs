@@ -17,7 +17,7 @@ use crate::graph::Graph;
 use crate::icons;
 use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
-use crate::session::{Missing, Phase, Session, format_ms, parse_host};
+use crate::session::{Missing, Phase, Session, format_ms, parse_hosts};
 use crate::theme::{self, Palette};
 use crate::widgets::{
     Icon, IconButton, RollingText, RunButton, Segment, Segmented, Surface, TextButton, pill,
@@ -150,7 +150,7 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        let host = parse_host(&self.host);
+        let host = parse_hosts(&self.host);
         if host.is_empty() {
             self.problem = Some("Enter a host name or IP address first.".to_owned());
             return;
@@ -208,7 +208,7 @@ impl App {
     fn is_pinging_field(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|s| s.is_active() && s.host == parse_host(&self.host))
+            .is_some_and(|s| s.is_active() && s.host == parse_hosts(&self.host))
     }
 
     fn toggle(&mut self, ctx: &egui::Context) {
@@ -434,7 +434,11 @@ impl App {
             None => waiting("No pings yet", palette.muted),
         }
 
-        let address = session.address.map(|a| a.to_string());
+        let address = match session.hop {
+            // In the middle of a sentence.
+            Some(_) => Some(session.title().replacen('H', "h", 1)),
+            None => session.address.map(|a| a.to_string()),
+        };
         let streak = session.losing_streak();
         let (not_sent, reporter) = match session.samples.last().map(|s| &s.result) {
             Some(Err(Missing::NotSent(reason))) => (Some(reason), None),
@@ -446,6 +450,10 @@ impl App {
             (Phase::LookingUp, _) => format!("Looking up {}", session.host),
             (Phase::Failed(reason), _) => reason.clone(),
             (Phase::Stopped, _) => "Stopped".to_owned(),
+            // With several targets, tell which one the figures are about.
+            (Phase::Opened(summary), _) if session.tracks.len() > 1 => {
+                format!("{} · {summary}", session.title())
+            }
             (Phase::Opened(summary), _) => summary.clone(),
             (Phase::Running, _) if let Some(reason) = not_sent => {
                 format!("Couldn’t send: {reason}. Check this computer’s connection.")
@@ -566,6 +574,16 @@ impl App {
             .log
             .show(ui, log, session, arrived, from_graph, palette, motion);
         self.pointed = on_graph.map(|i| (i, true)).or(on_log.map(|i| (i, false)));
+        if let Some(track) = self.graph.lanes.picked.take()
+            && track != session.shown()
+            && let Some(session) = &mut self.session
+        {
+            session.show_track(track);
+            self.pointed = None;
+            self.log.restart();
+            self.latency = RollingText::default();
+            ui.request_repaint();
+        }
         if self.pointed != pointed {
             // The other half only learns about it in the next frame.
             ui.request_repaint();
@@ -826,13 +844,14 @@ mod tests {
     /// A day of pings from every 10 seconds, with two outages and a few hours
     /// in which the computer slept.
     fn day_log(name: &str) -> PathBuf {
-        use ping_core::{Config, Entry, LogFile, Probe, ProbeResult, Recorder};
+        use ping_core::{Config, Entry, LogFile, Probe, ProbeResult, Recorder, Target};
         let address = "93.184.215.14".parse().unwrap();
+        let target = Target::new("example.com", address);
         let config = Config {
             interval: std::time::Duration::from_secs(10),
             ..Config::default()
         };
-        let (_, mut start) = Recorder::start("example.com", address, &config);
+        let (_, mut start) = Recorder::start(&target, &config);
         let first = jiff::Timestamp::from_second(1_782_640_800).unwrap();
         if let Entry::Start(start) = &mut start {
             start.time = first;
@@ -862,8 +881,8 @@ mod tests {
             }));
         }
         let path = std::env::temp_dir().join(format!("ping-gui-{}-{name}.csv", std::process::id()));
-        let mut file = LogFile::create(&path).unwrap();
-        file.write(&entries);
+        let file = LogFile::create(&path).unwrap();
+        file.write(&target, &entries);
         file.close().unwrap();
         path
     }
@@ -887,6 +906,122 @@ mod tests {
         harness.set_size(egui::vec2(420.0, 660.0));
         harness.run_steps(90);
         shot(&mut harness, "log-smallest");
+    }
+
+    /// A connection that fails behind the first router, and later behind the
+    /// second. In between, the first one ignores a few pings.
+    fn way() -> Session {
+        use ping_core::Target;
+        let results = |base: f32, lost: &[(usize, usize)]| -> Vec<_> {
+            let noise = |i: usize| ((i as f32 * (12.9 + base)).sin() * 43_758.5).fract().abs();
+            let result =
+                |i| (!lost.iter().any(|l| (l.0..l.1).contains(&i))).then(|| base + 3.0 * noise(i));
+            (0..90).map(result).collect()
+        };
+        let host = |ip: &str| Target::new(ip, ip.parse().unwrap());
+        let hop = |n, ip: &str| Target::hop(n, ip.parse().unwrap());
+        Session::recorded_all(&[
+            (host("1.1.1.1"), results(7.0, &[(45, 52), (76, 79)])),
+            (
+                host("8.8.8.8"),
+                results(12.0, &[(45, 52), (60, 61), (76, 79)]),
+            ),
+            (hop(1, "192.168.1.1"), results(1.0, &[(66, 69)])),
+            (hop(2, "203.0.113.1"), results(4.0, &[(45, 52)])),
+        ])
+    }
+
+    #[test]
+    fn lanes_show_how_far_pings_got() {
+        for (theme, name) in [
+            (ThemePreference::Light, "lanes-light"),
+            (ThemePreference::Dark, "lanes-dark"),
+        ] {
+            let mut harness = harness([1120.0, 720.0], theme, 0);
+            let session = way();
+            harness.state_mut().host.clone_from(&session.host);
+            harness.state_mut().session = Some(session);
+            harness.run_steps(90);
+            shot(&mut harness, name);
+        }
+    }
+
+    #[test]
+    fn a_lane_can_be_picked() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().session = Some(way());
+        harness.run_steps(90);
+        let shown = |h: &Harness<'static, App>| h.state().session.as_ref().unwrap().label();
+        assert_eq!(shown(&harness), "1.1.1.1");
+        harness.get_by_label("Hop 2").click();
+        harness.run_steps(90);
+        assert_eq!(shown(&harness), "Hop 2");
+        shot(&mut harness, "lanes-hop");
+        // Pointing at a lane points at the same moment in the graph.
+        let lane = harness.get_by_label("Hop 1").rect();
+        harness.hover_at(pos2(lane.left() + 250.0, lane.center().y));
+        harness.run_steps(60);
+        assert!(harness.state().pointed.is_some_and(|p| p.1));
+        shot(&mut harness, "lanes-pointed");
+        harness.hover_at(pos2(lane.left() + 40.0, lane.center().y));
+        harness.run_steps(60);
+        shot(&mut harness, "lanes-hint");
+        // Dragging a lane moves the graph instead of picking it.
+        harness.drag_at(pos2(300.0, lane.center().y));
+        harness.run_steps(2);
+        for i in 0..20 {
+            harness.hover_at(pos2(300.0 + 12.0 * i as f32, lane.center().y));
+            harness.run_steps(1);
+        }
+        harness.drop_at(pos2(540.0, lane.center().y));
+        harness.run_steps(60);
+        assert_eq!(shown(&harness), "Hop 2");
+        harness.get_by_label("Back to live");
+    }
+
+    #[test]
+    #[ignore = "needs an internet connection"]
+    fn routers_are_found_while_pinging() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().host = "1.1.1.1, 8.8.8.8".into();
+        let ctx = harness.ctx.clone();
+        harness.state_mut().start(&ctx);
+        let session = |h: &Harness<'static, App>| {
+            let session = h.state().session.as_ref().unwrap();
+            let routers = session.tracks.iter().filter(|t| t.hop.is_some());
+            let least = session.tracks.iter().map(|t| t.samples.len()).min();
+            (routers.count(), least.unwrap())
+        };
+        let begin = std::time::Instant::now();
+        while begin.elapsed().as_secs() < 15 {
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if session(&harness).0 > 0 && session(&harness).1 >= 5 {
+                break;
+            }
+        }
+        shot(&mut harness, "lanes-real");
+        let (routers, pings) = session(&harness);
+        assert!(
+            routers > 0 && pings >= 5,
+            "{routers} routers, {pings} pings"
+        );
+        harness.get_by_label("1.1.1.1");
+        harness.get_by_label("Hop 2");
+    }
+
+    #[test]
+    fn small_windows_keep_the_text_about_outages() {
+        for (size, name) in [
+            ([860.0, 660.0], "lanes-low"),
+            ([600.0, 900.0], "lanes-narrow"),
+            ([420.0, 660.0], "lanes-smallest"),
+        ] {
+            let mut harness = harness(size, ThemePreference::Dark, 0);
+            harness.state_mut().session = Some(way());
+            harness.run_steps(90);
+            shot(&mut harness, name);
+        }
     }
 
     #[test]

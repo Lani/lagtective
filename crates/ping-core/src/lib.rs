@@ -4,18 +4,23 @@
 //! * Linux: ICMP datagram sockets (`SOCK_DGRAM` + `IPPROTO_ICMP`)
 //! * Windows: the ICMP helper API in `iphlpapi.dll`
 
+use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 mod analysis;
 mod engine;
 mod logfile;
+mod path;
 mod record;
 mod stats;
-pub use analysis::{Log, Outage, Run, format_span, is_gap};
+pub use analysis::{Comparison, Group, Log, Outage, Run, SharedOutage, format_span, is_gap};
 pub use logfile::{LogFile, read_log};
+pub use path::find_path;
 pub use record::{Entry, Probe, ProbeResult, Recorder, Start};
 pub use stats::Stats;
 
@@ -81,6 +86,42 @@ pub enum Outcome {
     TtlExpired {
         from: Option<IpAddr>,
     },
+}
+
+/// What is pinged: a host, or a router on the way to one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// As the user gave it, or "hop 2" for a router. No host name has a space.
+    pub host: String,
+    pub address: IpAddr,
+}
+
+impl Target {
+    pub fn new(host: &str, address: IpAddr) -> Self {
+        let host = host.to_owned();
+        Self { host, address }
+    }
+
+    /// The router that is `number` steps away.
+    pub fn hop(number: u8, address: IpAddr) -> Self {
+        Self::new(&format!("hop {number}"), address)
+    }
+
+    /// How many steps away it is, or `None` if it is not a router.
+    pub fn hop_number(&self) -> Option<u8> {
+        self.host.strip_prefix("hop ")?.parse().ok()
+    }
+}
+
+/// "example.com (93.184.215.14)", or only the address if that was given.
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.host.parse() == Ok(self.address) {
+            write!(f, "{}", self.address)
+        } else {
+            write!(f, "{} ({})", self.host, self.address)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +205,37 @@ pub fn run(
     }
     let mut backend = backend::Backend::new(target, config)?;
     engine::run(&mut backend, config, stop, on_event)
+}
+
+/// Progress of one target, reported by [`run_many`].
+#[derive(Debug)]
+pub enum Step<'a> {
+    Event(Event<'a>),
+    /// The last step of the target. After an error the others carry on.
+    Ended(io::Result<Stats>),
+}
+
+/// Ping several targets at the same moments, so that they can be compared.
+/// Otherwise like [`run`]. `on_step` is told which target it is about, by
+/// its position. It is never called twice at once, but holds up the others.
+pub fn run_many(
+    targets: &[SocketAddr],
+    config: &Config,
+    stop: &AtomicBool,
+    on_step: impl FnMut(usize, Step) + Send,
+) {
+    let on_step = Mutex::new(on_step);
+    let report = &|i: usize, step: Step| {
+        on_step.lock().unwrap_or_else(PoisonError::into_inner)(i, step);
+    };
+    thread::scope(|scope| {
+        for (i, &target) in targets.iter().enumerate() {
+            scope.spawn(move || {
+                let result = run(target, config, stop, |event| report(i, Step::Event(event)));
+                report(i, Step::Ended(result));
+            });
+        }
+    });
 }
 
 /// Payload to send: 0, 1, 2 and so on.

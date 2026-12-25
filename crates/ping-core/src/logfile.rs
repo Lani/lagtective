@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use csv::StringRecord;
 use jiff::Timestamp;
 
+use crate::Target;
 use crate::analysis::Log;
 use crate::record::{Entry, Probe, ProbeResult, Start};
 
@@ -44,7 +45,6 @@ pub struct LogFile {
     lines: Option<Sender<Vec<u8>>>,
     thread: Option<JoinHandle<()>>,
     problem: Arc<Mutex<Option<String>>>,
-    target: (String, String),
 }
 
 impl LogFile {
@@ -96,17 +96,14 @@ impl LogFile {
             lines: Some(tx),
             thread: Some(thread),
             problem,
-            target: Default::default(),
         }
     }
 
-    pub fn write(&mut self, entries: &[Entry]) {
+    /// Add entries that are about `target`.
+    pub fn write(&self, target: &Target, entries: &[Entry]) {
         let mut writer = csv::Writer::from_writer(Vec::new());
         for entry in entries {
-            if let Entry::Start(start) = entry {
-                self.target = (start.host.clone(), start.address.to_string());
-            }
-            let written = writer.write_record(to_fields(entry, &self.target));
+            let written = writer.write_record(to_fields(entry, target));
             debug_assert!(written.is_ok(), "memory takes any line");
         }
         if let (Ok(lines), Some(tx)) = (writer.into_inner(), &self.lines)
@@ -166,11 +163,11 @@ fn write_lines(mut file: File, lines: &Receiver<Vec<u8>>) -> io::Result<()> {
     }
 }
 
-fn to_fields(entry: &Entry, target: &(String, String)) -> [String; 9] {
+fn to_fields(entry: &Entry, target: &Target) -> [String; 9] {
     let mut fields = <[String; 9]>::default();
     let [time, host, address, seq, result, latency, ttl, from, detail] = &mut fields;
-    host.clone_from(&target.0);
-    address.clone_from(&target.1);
+    host.clone_from(&target.host);
+    *address = target.address.to_string();
     let ip = |ip: &Option<IpAddr>| ip.map_or(String::new(), |ip| ip.to_string());
     let (at, kind) = match entry {
         Entry::Start(start) => {
@@ -255,7 +252,7 @@ fn read(input: impl Read) -> io::Result<Log> {
     for line in reader.records() {
         match line {
             Ok(line) => match from_fields(&line) {
-                Some((entry, host, address)) => log.add(entry, host, address),
+                Some((entry, target)) => log.add(&target, entry),
                 None => log.unreadable += 1,
             },
             Err(e) if e.is_io_error() => return Err(e.into()),
@@ -272,15 +269,15 @@ fn not_a_log() -> io::Error {
     )
 }
 
-/// An entry and the host and address it is about.
-fn from_fields(line: &StringRecord) -> Option<(Entry, &str, IpAddr)> {
+/// An entry and what it is about.
+fn from_fields(line: &StringRecord) -> Option<(Entry, Target)> {
     if line.len() != COLUMNS.len() {
         return None;
     }
     let [time, host, address, seq, result, latency, ttl, from, detail] =
         std::array::from_fn(|i| &line[i]);
     let time = Timestamp::strptime("%Y-%m-%d %H:%M:%S%.f%z", format!("{time}+0000")).ok()?;
-    let address = address.parse().ok()?;
+    let target = Target::new(host, address.parse().ok()?);
     // Where a report came from is optional, but must make sense if given.
     let sender: Option<IpAddr> = match from {
         "" => None,
@@ -291,25 +288,24 @@ fn from_fields(line: &StringRecord) -> Option<(Entry, &str, IpAddr)> {
         "start" => {
             let start = Start {
                 time,
-                host: host.to_owned(),
-                address,
+                target: target.clone(),
                 interval: millis("interval_ms")?,
                 timeout: millis("timeout_ms")?,
                 settings: detail.to_owned(),
             };
-            return Some((Entry::Start(start), host, address));
+            return Some((Entry::Start(start), target));
         }
         "skipped" => {
             let probes = setting(detail, "probes")?.parse().ok()?;
-            return Some((Entry::Skipped { time, probes }, host, address));
+            return Some((Entry::Skipped { time, probes }, target));
         }
         "clock_change" => {
             let seconds = setting(detail, "seconds")?.parse().ok()?;
-            return Some((Entry::ClockChange { time, seconds }, host, address));
+            return Some((Entry::ClockChange { time, seconds }, target));
         }
         "stop" => {
             let summary = detail.to_owned();
-            return Some((Entry::Stop { time, summary }, host, address));
+            return Some((Entry::Stop { time, summary }, target));
         }
         "reply" | "late" => ProbeResult::Reply {
             from: sender?,
@@ -335,7 +331,7 @@ fn from_fields(line: &StringRecord) -> Option<(Entry, &str, IpAddr)> {
         _ => return None,
     };
     let seq = seq.parse().ok()?;
-    Some((Entry::Probe(Probe { seq, time, result }), host, address))
+    Some((Entry::Probe(Probe { seq, time, result }), target))
 }
 
 fn setting<'a>(settings: &'a str, name: &str) -> Option<&'a str> {
@@ -402,10 +398,13 @@ mod tests {
         ]
     }
 
+    fn target() -> Target {
+        Target::new("example.com", "93.184.215.14".parse().unwrap())
+    }
+
     fn entries() -> Vec<Entry> {
         let time = Timestamp::from_millisecond(1_782_671_400_123).unwrap();
-        let address = "93.184.215.14".parse().unwrap();
-        let (recorder, start) = Recorder::start("example.com", address, &Config::default());
+        let (recorder, start) = Recorder::start(&target(), &Config::default());
         let mut entries = vec![start];
         for (i, result) in results().into_iter().enumerate() {
             let seq = i as u64 + 1;
@@ -421,14 +420,14 @@ mod tests {
     #[test]
     fn what_was_written_can_be_read() {
         let file = Temp::new("round-trip");
-        let mut log = LogFile::create(&file.0).unwrap();
-        log.write(&entries());
+        let log = LogFile::create(&file.0).unwrap();
+        log.write(&target(), &entries());
         log.close().unwrap();
 
         let log = read_log(&file.0).unwrap();
         assert_eq!((log.runs.len(), log.unreadable), (1, 0));
         let run = &log.runs[0];
-        assert_eq!(run.start.host, "example.com");
+        assert_eq!(run.start.target, target());
         assert_eq!(run.start.interval, Duration::from_secs(1));
         let read: Vec<_> = run.probes.iter().map(|p| p.result.clone()).collect();
         assert_eq!(read, results());
@@ -441,7 +440,7 @@ mod tests {
     fn every_line_has_the_same_columns() {
         assert_eq!(HEADER.trim_end(), COLUMNS.join(","));
         for entry in entries() {
-            let fields = to_fields(&entry, &("example.com".into(), "93.184.215.14".into()));
+            let fields = to_fields(&entry, &target());
             assert!(!fields[0].is_empty() && !fields[4].is_empty(), "{fields:?}");
         }
     }
@@ -450,8 +449,8 @@ mod tests {
     fn a_log_is_continued_even_after_a_power_cut() {
         let file = Temp::new("append");
         for _ in 0..2 {
-            let mut log = LogFile::append(&file.0).unwrap();
-            log.write(&entries());
+            let log = LogFile::append(&file.0).unwrap();
+            log.write(&target(), &entries());
             log.close().unwrap();
             let whole = fs::read(&file.0).unwrap();
             fs::write(&file.0, &whole[..whole.len() - 110]).unwrap();
@@ -475,8 +474,8 @@ mod tests {
     #[test]
     fn a_full_disk_is_reported() {
         let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-        let mut log = LogFile::write_to(full);
-        log.write(&entries());
+        let log = LogFile::write_to(full);
+        log.write(&target(), &entries());
         assert!(log.close().is_err());
     }
 }

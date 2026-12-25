@@ -54,7 +54,7 @@ impl Default for Touch {
 
 impl Touch {
     /// Returns how far the button is hovered and pressed, from 0 to 1.
-    fn step(&mut self, response: &Response, motion: &Motion) -> (f32, f32) {
+    pub fn step(&mut self, response: &Response, motion: &Motion) -> (f32, f32) {
         let on = |b: bool| f64::from(u8::from(b));
         let down = response.is_pointer_button_down_on();
         (

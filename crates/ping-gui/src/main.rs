@@ -4,6 +4,7 @@
 mod app;
 mod graph;
 mod icons;
+mod lanes;
 mod log;
 mod motion;
 mod session;

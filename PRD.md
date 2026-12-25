@@ -43,6 +43,8 @@ CI yet. The current goal is a log that holds up with an ISP, see
 | Exit codes that scripts can use | Done |
 | Write every result to a log file | Done |
 | Analyse a log: loss, latencies, and when outages began and how long they lasted | Done |
+| Ping several hosts at once, in one log | Done |
+| Find the nearest routers and tell between which of them an outage was | Done |
 
 ### Desktop app (`ping-gui`)
 
@@ -63,6 +65,10 @@ easy to understand, and never make the user wait for an animation.
 | Start by typing, pasting a web address, or picking a recent host | Done |
 | Remembers the theme and the last four hosts | Done |
 | Save the log to a file, also while pinging goes on | Done |
+| Ping several hosts at once, typed with spaces between them | Done |
+| Find the nearest routers without being asked, and show in a lane for each how far pings got | Done |
+| Say in words where each outage was | Done |
+| Show any host or router in the graph and the log by clicking its lane | Done |
 | Open a log, with the graph, the totals and a summary of the outages | Done |
 
 ## Not included
@@ -72,12 +78,11 @@ so check with the owner before building one.
 
 - Settings in the app. It always sends 56 bytes once a second and waits one
   second for each reply; only the command line can change this.
-- More than one host at a time.
 - Saving without being asked. Closing the app or starting a new ping discards
   results that were not saved.
 - A list of outages in the app. It shows how many there were and the longest; the
   command line lists them all.
-- Alerts, traceroute and running in the background.
+- Alerts, a full traceroute and running in the background.
 - macOS. `ping-core` refuses to compile on anything but Linux and Windows.
 - Installers, signed builds, automatic updates and CI.
 
@@ -98,8 +103,12 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 - `record.rs` turns those events into log entries with final results,
   `logfile.rs` writes and reads them, and `analysis.rs` finds the outages. Both
   front ends use all three.
-- The app calls it on a background thread (`session.rs`), which passes results
-  to the window over a channel. The app needs `Sent` to draw a ping that is
+- `run_many` runs one `run` per target, each on its own thread, and `path.rs`
+  finds the routers. `analysis/compare.rs` compares runs that overlap in time and
+  places the outages. Both front ends use these.
+- The app calls these on background threads (`session.rs`), which pass results
+  to the window over a channel. Each target is a `Track`, and a `Session` reads
+  like the one that is shown. The app needs `Sent` to draw a ping that is
   still waiting for its reply.
 - Network code belongs in `ping-core`, so both front ends get it.
 
@@ -121,6 +130,14 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 | Times in the log are UTC, with the time zone at the start | Can be compared with the logs of an ISP, whatever its time zone |
 | A log is written on a thread of its own | A slow disk would add to the latencies |
 | An outage is two or more probes in a row lost | A single loss is common and rarely noticed. It ends when the next answered probe was sent |
+| An outage of the connection is when all hosts are out at once | One host can fail by itself. Two providers are pinged by default for the same reason |
+| The fault is placed after the furthest router that still answered | Routers often ignore pings, but an answer from further away proves that the nearer part worked |
+| A router counts as answering or not only if at least two thirds of its results agree, and not at all if it also loses more than a third while the hosts answer | A wrong place would hurt a support case more than a vague one |
+| Routers up to the first public address are watched, or the second over IPv6 | That is normally the first one of the provider. Over IPv6 the user's own router has a public address |
+| Routers are called "hop 2", not "your router" or "your provider" | Addresses do not tell who owns a router: WSL adds one, and providers use private addresses too |
+| Routers are pinged directly after they are found | Sending on with a low TTL would count as loss in the log, and needs explaining. The cost is that routers that report expired TTLs but ignore pings are left out |
+| The app always looks for the routers | An outage cannot be repeated, so the way has to be watched before anyone knows it is needed. Hosts are pinged right away; the lanes follow when the routers are found |
+| Lanes below the graph, not lines in it | Colour already stands for latency, so lines in one graph could not be told apart. A graph for each would take the room of the main one |
 | The app saves only when asked, and then keeps adding | No files that nobody asked for, and a crash loses little |
 | rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
@@ -141,14 +158,25 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 - A power cut can lose up to about 10 seconds of a log, or longer if the timeout
   is longer. A crash loses about 5: lost probes that still wait for a late reply,
   and what came after them.
-- If a log covers several hosts, the app shows the one with the most pings.
+- The app shows at most 8 lanes, and takes at most 4 hosts. For a log with more
+  it says how many are missing.
+- In a low window there is no room for the lanes, only for the text about the
+  last outage. The other targets can then not be shown.
+- The app reports an outage at the second lost ping, but names its place only
+  about 6 seconds after it began, as a late reply can still come until then.
+- With several hosts, the command line keeps every result in memory until the
+  end, about 80 bytes each.
+- Routers are looked up once, though the app tries again while nothing answers.
+  If the way changes during a long run, the old ones
+  are still pinged.
+- An outage that hits each host for fewer than two probes in a row is not listed.
 - If writing a log fails, for example because the disk is full, it is reported
   and not tried again.
 - A probe that is under way when the computer goes to sleep may count as lost.
 - A host name is looked up once, at the start. The first address is used, and
   the app has no way to choose between IPv4 and IPv6.
 - Windows does not report the reply TTL over IPv6.
-- The app keeps every result in memory until the next start.
+- The app keeps every result of every target in memory until the next start.
 - The app used about 15% of one core and 320 MB of memory in a release build on
   one Windows machine. Nobody has tried to lower this.
 
@@ -156,7 +184,8 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 
 Automated tests cover the schedule and what counts as lost on a simulated
 network, the statistics, real pings over loopback, reading a host from pasted
-text, writing, continuing and reading logs, finding outages, and the app's screens
+text, writing, continuing and reading logs, finding outages and their place, the
+table of the command line, the lanes, and the app's screens
 at several window sizes and in both themes. They must be run on Linux and Windows
 separately.
 
@@ -168,10 +197,16 @@ than the latency.
 Logs were also tried by hand with the command-line tool: an outage, killing the
 program, a closed pipe and SIGTERM on Linux, and late replies on both systems.
 
+The place of an outage was tried on a simulated network with three routers on
+Linux, by stopping the traffic at each one, at one host, and by letting a router
+ignore pings. Finding the routers was tried on both systems on a real connection.
+The app has a test for that too, which only runs when asked, as it needs internet:
+`cargo test -p ping-gui -- --ignored`.
+
 Not checked:
 
 - A normal Linux desktop. On Linux the app has only been run under WSL.
-- IPv6 beyond loopback, because the development machine has no IPv6 connection.
+- IPv6 beyond loopback, including finding routers, because the development machine has no IPv6 connection.
 - Ctrl+C in the command-line tool on Windows.
 - The app's file dialogs, and dropping a file on the window.
 - A log across real sleep. Tests only imitate it.

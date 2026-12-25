@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use crate::icons;
+use crate::lanes::Lanes;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
 use crate::session::{Phase, Sample, Session, format_ms};
 use crate::theme::{self, Palette};
@@ -41,6 +42,7 @@ pub struct Graph {
     spans: Segmented,
     live: TextButton,
     live_shown: Spring,
+    pub lanes: Lanes,
 }
 
 struct Grid {
@@ -67,24 +69,25 @@ impl Default for Graph {
             spans: Segmented::default(),
             live: TextButton::default(),
             live_shown: Spring::new(0.0),
+            lanes: Lanes::default(),
         }
     }
 }
 
 /// Maps time and latency to the screen.
 #[derive(Clone, Copy)]
-struct View {
-    plot: Rect,
+pub struct View {
+    pub plot: Rect,
     /// Time at the right edge of the plot.
-    end: f64,
+    pub end: f64,
     /// Points per second.
-    scale: f64,
+    pub scale: f64,
     /// Latency at the top of the plot.
     top: f32,
 }
 
 impl View {
-    fn x(&self, time: f64) -> f32 {
+    pub fn x(&self, time: f64) -> f32 {
         self.plot.right() - ((self.end - time) * self.scale) as f32
     }
 
@@ -92,12 +95,12 @@ impl View {
         self.plot.bottom() - ms / self.top * self.plot.height()
     }
 
-    fn time(&self, x: f32) -> f64 {
+    pub fn time(&self, x: f32) -> f64 {
         self.end - f64::from(self.plot.right() - x) / self.scale
     }
 
     /// Things fade out as they approach the scale on the left.
-    fn edge(&self, x: f32) -> f32 {
+    pub fn edge(&self, x: f32) -> f32 {
         smoothstep(self.plot.left() - 12.0, self.plot.left() + 36.0, x)
     }
 }
@@ -112,12 +115,16 @@ impl Graph {
 
     /// Fit all of a session that is over, as far as zooming out goes.
     pub fn show_all(&mut self, session: &Session) {
-        let first = session.samples.first().map_or(0.0, |s| s.sent);
-        let last = session.samples.last().map_or(0.0, |s| s.sent);
+        let tracks = || session.tracks.iter();
+        let firsts = tracks().filter_map(|t| t.samples.first());
+        let first = firsts.map(|s| s.sent).reduce(f64::min).unwrap_or(0.0);
+        let lasts = tracks().filter_map(|t| t.samples.last());
+        let last = lasts.map(|s| s.sent).reduce(f64::max).unwrap_or(0.0);
         let (min, max) = SPAN_LIMITS;
         let span = ((last - first) * 1.03).clamp(min, max);
         self.clock.jump(last);
         self.zoom.jump(span.ln());
+        self.lanes.open_now();
     }
 
     /// `highlight` is the sample pointed at in the log. Returns the one
@@ -133,7 +140,12 @@ impl Graph {
         palette: &Palette,
         motion: &Motion,
     ) -> Option<usize> {
-        let plot = Rect::from_min_max(rect.min + vec2(LEFT, TOP), rect.max - vec2(RIGHT, BOTTOM));
+        let own = rect.height() - TOP - BOTTOM;
+        let room = self.lanes.room(ui, session, own, motion);
+        let plot = Rect::from_min_max(
+            rect.min + vec2(room.left.max(LEFT), TOP),
+            rect.max - vec2(RIGHT, BOTTOM + room.height),
+        );
         let samples = &session.samples;
         if arrived > 0 {
             self.head.restart(0.0);
@@ -181,6 +193,7 @@ impl Graph {
 
         let painter = ui.painter_at(rect);
         self.draw_scale(&painter, view, rect, palette);
+        let below = Rect::from_min_max(pos2(rect.left(), plot.bottom() + BOTTOM), rect.max);
         draw_clock(&painter, view, session, span, palette);
 
         let head = self.head.toward(1.0, motion, 0.3);
@@ -203,15 +216,15 @@ impl Graph {
         let hovered = response
             .hover_pos()
             .filter(|p| p.y > plot.top() - 6.0 && !response.dragged())
+            // On the names of the lanes it is about those.
+            .filter(|p| p.y < below.top() || p.x > plot.left() - 6.0)
             .and_then(|p| nearest(samples, range, view, p.x));
-        self.draw_cursor(
-            &painter,
-            view,
-            session,
-            hovered.or(highlight),
-            palette,
-            motion,
-        );
+        let pointed = hovered.or(highlight);
+        let time = pointed.and_then(|i| samples.get(i)).map(|s| s.sent);
+        let time = time.filter(|t| (plot.left()..=plot.right() + 1.0).contains(&view.x(*t)));
+        self.lanes
+            .show(ui, below, &room, view, session, time, palette, motion);
+        self.draw_cursor(&painter, view, session, pointed, palette, motion);
         self.controls(ui, rect, session, palette, motion);
 
         if session.is_active() && !motion.reduced {

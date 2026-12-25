@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::{Config, Event, Outcome, Stats};
+use crate::{Config, Event, Outcome, Stats, Target};
 
 /// How much the clock may differ from the time that passed. Clocks are
 /// corrected in small steps all the time.
@@ -36,12 +36,23 @@ pub enum Entry {
     },
 }
 
+impl Entry {
+    pub fn time(&self) -> Timestamp {
+        match self {
+            Self::Start(start) => start.time,
+            Self::Probe(probe) => probe.time,
+            Self::Skipped { time, .. }
+            | Self::ClockChange { time, .. }
+            | Self::Stop { time, .. } => *time,
+        }
+    }
+}
+
 /// The beginning of a run, and how it was set up.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Start {
     pub time: Timestamp,
-    pub host: String,
-    pub address: IpAddr,
+    pub target: Target,
     pub interval: Duration,
     pub timeout: Duration,
     /// All settings, as `name=value` separated by "; ".
@@ -145,7 +156,7 @@ enum Place {
 
 impl Recorder {
     /// Call this right before [`crate::run`]. The entry is the first of the log.
-    pub fn start(host: &str, address: IpAddr, config: &Config) -> (Self, Entry) {
+    pub fn start(target: &Target, config: &Config) -> (Self, Entry) {
         let time = Timestamp::now();
         let zone = TimeZone::system();
         let settings = [
@@ -169,8 +180,7 @@ impl Recorder {
         ];
         let start = Start {
             time,
-            host: host.to_owned(),
-            address,
+            target: target.clone(),
             interval: config.interval,
             timeout: config.timeout,
             settings: join(&settings),
@@ -309,7 +319,7 @@ mod tests {
     impl Run {
         fn new() -> Self {
             Self {
-                recorder: Recorder::start("example.com", HOST, &Config::default()).0,
+                recorder: Recorder::start(&Target::new("example.com", HOST), &Config::default()).0,
                 start: Instant::now(),
             }
         }

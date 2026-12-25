@@ -65,6 +65,14 @@ impl Default for Log {
 }
 
 impl Log {
+    /// For the pings of another target, but with the same file.
+    pub fn restart(&mut self) {
+        self.offset = 0.0;
+        self.follow = None;
+        self.glide = Some(Spring::new(0.0));
+        self.shift.jump(0.0);
+    }
+
     /// `highlight` is the sample pointed at in the graph. Returns the one
     /// pointed at here.
     #[expect(clippy::too_many_arguments)]

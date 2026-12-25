@@ -46,6 +46,8 @@ colour has a light and a dark value, and the palette fades between them.
 - The line and the bands stop at a gap, for example when the computer slept.
 - Text contrast is at least 4.5:1 and marks at least 3:1. A test in `theme.rs`
   checks this; add new roles to it.
+- A router that ignored pings while others got past it is hollow, not solid: it
+  is no fault. See Lanes.
 - The one exception to rule 2 is selected text in a field, which is teal.
 
 ## Type
@@ -86,6 +88,25 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
 - The smallest window is 420 × 660. Below 860 wide the log moves under the
   graph, and when the area next to it is below 640 the totals move under the
   large number.
+
+## Lanes
+
+Below the graph, if there is more than one target ([src/lanes.rs](src/lanes.rs)).
+They share its time axis, cursor, dragging and zooming.
+
+- From near to far: routers by distance, then hosts. So a fault shows as blocks
+  from some lane down.
+- A reply is a 4 pt line in the colour of its latency. A loss is a 12 pt block
+  in `lost`, with a cross if there is room. A ping that was not sent is a thin
+  `muted` line, and a gap is empty.
+- One line of text above says when and where the outage was: the one pointed at,
+  or else the last in view. `ink` if there is one, `muted` for "No outages".
+- Names are "Hop 2" or the host, never "Your router": that is a guess. The
+  address and the figures are in the tooltip.
+- The name of the target in the graph is semibold on a `tonal` pill. Clicking
+  anywhere on a lane shows that target; dragging still moves the graph.
+- Rows are 22 high. If the graph would get less than 100, only the text stays.
+- They open with `SMOOTH` once the routers are found. The graph makes room.
 
 ## Motion
 

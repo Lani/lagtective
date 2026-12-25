@@ -1,6 +1,6 @@
 use std::fmt;
 use std::io::{self, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,16 +9,34 @@ use std::time::{Duration, SystemTime};
 use clap::Parser;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use ping_core::{
-    Config, Event, Family, LogFile, MAX_PAYLOAD, Outcome, Recorder, Run, Stats, format_span,
+    Config, Entry, Event, Family, Log, LogFile, MAX_PAYLOAD, Outcome, Recorder, Stats, Step, Target,
 };
 
-/// Ping a host over ICMP, without admin rights or the system ping tool.
+/// Print a line. If nobody reads the output any more, stop pinging.
+macro_rules! say {
+    ($($arg:tt)*) => { crate::print(format_args!($($arg)*)) };
+}
+
+mod report;
+mod table;
+
+/// What to ping with `--path` if no host is given. Two providers, as one of
+/// them can have a problem of its own.
+const HOSTS_V4: [&str; 2] = ["1.1.1.1", "8.8.8.8"];
+const HOSTS_V6: [&str; 2] = ["2606:4700:4700::1111", "2001:4860:4860::8888"];
+
+/// Ping hosts over ICMP, without admin rights or the system ping tool.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// Host name or IP address
-    #[arg(required_unless_present = "analyze")]
-    host: Option<String>,
+    /// Host names or IP addresses. Several are pinged at the same time
+    #[arg(value_name = "HOST", required_unless_present_any = ["analyze", "path"])]
+    hosts: Vec<String>,
+
+    /// Also ping the nearest routers on the way, to show where a fault is.
+    /// Without a host, this uses 1.1.1.1 and 8.8.8.8
+    #[arg(short, long)]
+    path: bool,
 
     /// Stop after this many probes [default: run until Ctrl+C]
     #[arg(short, long, value_parser = clap::value_parser!(u64).range(1..))]
@@ -67,30 +85,23 @@ fn seconds(text: &str) -> Result<Duration, String> {
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// Print a line. If nobody reads the output any more, stop pinging.
 fn print(line: fmt::Arguments) {
     if writeln!(io::stdout(), "{line}").is_err() {
         STOP.store(true, Ordering::Relaxed);
     }
 }
 
-macro_rules! say {
-    ($($arg:tt)*) => { print(format_args!($($arg)*)) };
-}
-
 /// Exit codes follow Linux ping: 0 = got replies in time, 1 = did not,
 /// 2 = error, also if nothing could be sent.
 fn main() -> ExitCode {
     let args = Args::parse();
-    let result = match (&args.analyze, &args.host) {
-        (Some(file), _) => analyze(file).map(|()| ExitCode::SUCCESS),
-        (None, Some(host)) => ping(host, &args).map(|stats| match stats {
+    let result = match &args.analyze {
+        Some(file) => report::analyze(file).map(|()| ExitCode::SUCCESS),
+        None => ping(&args).map(|stats| match stats {
             _ if stats.received > 0 => ExitCode::SUCCESS,
             _ if stats.sent == 0 && stats.not_sent > 0 => ExitCode::from(2),
             _ => ExitCode::from(1),
         }),
-        // Clap has made sure that there is one.
-        (None, None) => Err("no host given".to_owned()),
     };
     result.unwrap_or_else(|message| {
         eprintln!("ping-tool: {message}");
@@ -98,13 +109,25 @@ fn main() -> ExitCode {
     })
 }
 
-fn ping(host: &str, args: &Args) -> Result<Stats, String> {
+/// Returns the statistics of the hosts, without those of the routers.
+fn ping(args: &Args) -> Result<Stats, String> {
     let family = match (args.ipv4, args.ipv6) {
         (true, _) => Family::V4,
         (_, true) => Family::V6,
         _ => Family::Any,
     };
-    let target = ping_core::resolve(host, family).map_err(|e| format!("{host}: {e}"))?;
+    let mut hosts: Vec<_> = args.hosts.iter().map(String::as_str).collect();
+    if hosts.is_empty() {
+        hosts.extend(if args.ipv6 { HOSTS_V6 } else { HOSTS_V4 });
+    }
+    let mut targets: Vec<(Target, SocketAddr)> = Vec::new();
+    for host in hosts {
+        let address = ping_core::resolve(host, family).map_err(|e| format!("{host}: {e}"))?;
+        // Names can lead to the same host.
+        if targets.iter().all(|(_, known)| *known != address) {
+            targets.push((Target::new(host, address.ip()), address));
+        }
+    }
     let config = Config {
         count: args.count,
         interval: args.interval,
@@ -113,50 +136,165 @@ fn ping(host: &str, args: &Args) -> Result<Stats, String> {
         ttl: args.ttl,
         ..Config::default()
     };
-    let mut log = match &args.log {
+    let log = match &args.log {
         Some(path) => Some(LogFile::append(path).map_err(|e| in_file(path, e))?),
         None => None,
     };
 
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())?;
 
-    let (mut recorder, start) = Recorder::start(host, target.ip(), &config);
-    if let Some(log) = &mut log {
-        log.write(&[start]);
-    }
-    say!(
-        "Pinging {host} ({}) with {} bytes of data",
-        target.ip(),
-        args.size
-    );
-    let mut warned = false;
-    let result = ping_core::run(target, &config, &STOP, |event| {
-        print_event(&event);
-        let entries = recorder.event(&event);
-        if let Some(log) = &mut log {
-            log.write(&entries);
-            if !warned && let Some(problem) = log.problem() {
-                eprintln!("ping-tool: the log is no longer written: {problem}");
-                warned = true;
-            }
+    if args.path {
+        let (target, address) = &targets[0];
+        say!("Looking for the routers on the way to {target}");
+        let hops = ping_core::find_path(*address, &STOP);
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(Stats::default());
         }
+        if hops.is_empty() {
+            say!("None of them answers pings");
+        }
+        targets.retain(|(target, _)| hops.iter().all(|hop| hop.address != target.address));
+        let hops = hops.into_iter().map(|hop| {
+            let address = (hop.address, 0).into();
+            (hop, address)
+        });
+        targets.splice(..0, hops);
+    }
+    let mut log = Output { log, warned: false };
+    let result = match &targets[..] {
+        [(target, address)] => ping_one(target, *address, &config, &mut log),
+        _ => ping_many(&targets, &config, &mut log),
+    };
+    if let Some(log) = log.log
+        && let Err(problem) = log.close()
+    {
+        return Err(format!("the log is not complete: {problem}"));
+    }
+    result
+}
+
+/// The log file, if there is one.
+struct Output {
+    log: Option<LogFile>,
+    warned: bool,
+}
+
+impl Output {
+    fn write(&mut self, target: &Target, entries: &[Entry]) {
+        let Some(log) = &self.log else { return };
+        log.write(target, entries);
+        if !self.warned
+            && let Some(problem) = log.problem()
+        {
+            eprintln!("ping-tool: the log is no longer written: {problem}");
+            self.warned = true;
+        }
+    }
+}
+
+fn why_ended(result: &io::Result<Stats>) -> String {
+    match result {
+        Err(e) => format!("error: {e}"),
+        Ok(_) if STOP.load(Ordering::Relaxed) => "stopped".to_owned(),
+        Ok(_) => "count reached".to_owned(),
+    }
+}
+
+fn ping_one(
+    target: &Target,
+    address: SocketAddr,
+    config: &Config,
+    log: &mut Output,
+) -> Result<Stats, String> {
+    let (mut recorder, start) = Recorder::start(target, config);
+    log.write(target, &[start]);
+    let (host, ip, size) = (&target.host, target.address, config.payload_size);
+    say!("Pinging {host} ({ip}) with {size} bytes of data");
+    let result = ping_core::run(address, config, &STOP, |event| {
+        print_event(&event);
+        log.write(target, &recorder.event(&event));
     });
     let stats = result.as_ref().ok().cloned().unwrap_or_default();
-    if let Some(mut log) = log {
-        let reason = match &result {
-            Err(e) => format!("error: {e}"),
-            Ok(_) if STOP.load(Ordering::Relaxed) => "stopped".to_owned(),
-            Ok(_) => "count reached".to_owned(),
-        };
-        log.write(&recorder.finish(&stats, &reason));
-        if let Err(problem) = log.close() {
-            print_summary(host, &stats);
-            return Err(format!("the log is not complete: {problem}"));
-        }
-    }
+    log.write(target, &recorder.finish(&stats, &why_ended(&result)));
     result.map_err(|e| e.to_string())?;
-    print_summary(host, &stats);
+    say!("\n--- {host} ---");
+    report::print_stats(&stats);
     Ok(stats)
+}
+
+/// Ping several targets at the same time, and compare them at the end.
+fn ping_many(
+    targets: &[(Target, SocketAddr)],
+    config: &Config,
+    log: &mut Output,
+) -> Result<Stats, String> {
+    let (names, addresses): (Vec<_>, Vec<_>) =
+        targets.iter().map(|(t, a)| (t.host.clone(), *a)).unzip();
+    let size = config.payload_size;
+    say!(
+        "Pinging {} targets with {size} bytes of data",
+        targets.len()
+    );
+    for (target, _) in targets {
+        say!("  {target}");
+    }
+    let mut table = table::Table::new(names, config.interval);
+    say!("\n{}", table.header());
+
+    // The comparison needs all results, not only the totals.
+    let mut results = Log::default();
+    let mut record = |target: &Target, entries: Vec<Entry>| {
+        log.write(target, &entries);
+        for entry in entries {
+            results.add(target, entry);
+        }
+    };
+    let mut recorders = Vec::new();
+    for (target, _) in targets {
+        let (recorder, start) = Recorder::start(target, config);
+        record(target, vec![start]);
+        recorders.push(Some(recorder));
+    }
+    let mut total = Stats::default();
+    let mut errors = Vec::new();
+    ping_core::run_many(&addresses, config, &STOP, |i, step| {
+        let target = &targets[i].0;
+        let lines = match step {
+            Step::Event(event) => {
+                if let Some(recorder) = &mut recorders[i] {
+                    record(target, recorder.event(&event));
+                }
+                table.event(i, &event)
+            }
+            Step::Ended(result) => {
+                let stats = result.as_ref().ok().cloned().unwrap_or_default();
+                if let Some(recorder) = recorders[i].take() {
+                    record(target, recorder.finish(&stats, &why_ended(&result)));
+                }
+                if target.hop_number().is_none() {
+                    total.sent += stats.sent;
+                    total.received += stats.received;
+                    total.not_sent += stats.not_sent;
+                }
+                if let Err(e) = result {
+                    eprintln!("ping-tool: {target} is no longer pinged: {e}");
+                    errors.push(e.to_string());
+                }
+                table.end(i)
+            }
+        };
+        for line in lines {
+            say!("{line}");
+        }
+    });
+    if errors.len() == targets.len() {
+        return Err(errors.swap_remove(0));
+    }
+    for group in results.groups() {
+        say!("");
+        report::print_comparison(&group);
+    }
+    Ok(total)
 }
 
 fn in_file(path: &Path, e: io::Error) -> String {
@@ -169,7 +307,7 @@ fn print_event(event: &Event) {
         Event::Sent { .. } | Event::GaveUp { .. } => {}
         Event::Skipped { probes, time } => {
             let time = clock(*time);
-            say!("{time} {probes} probes skipped: the computer slept or was too busy");
+            say!("{time} {}", reason_skipped(*probes));
         }
         Event::Done { seq, sent, result } => print_probe(*seq, *sent, result),
         Event::Late {
@@ -219,104 +357,10 @@ fn local(time: Timestamp) -> ZonedDateTime {
     time.to_zoned_datetime(TimeZone::system())
 }
 
-fn print_summary(host: &str, stats: &Stats) {
-    say!("\n--- {host} ---");
-    print_stats(stats);
-}
-
-fn print_stats(stats: &Stats) {
-    let mut totals = format!("{} sent, {} received", stats.sent, stats.received);
-    if stats.late > 0 {
-        totals += &format!(", {} late", stats.late);
-    }
-    if stats.sent > 0 {
-        totals += &format!(", {:.1}% loss", stats.loss_percent());
-    }
-    say!("{totals}");
-    if stats.not_sent > 0 {
-        say!(
-            "{} not sent because of a problem on this computer, not counted as loss",
-            stats.not_sent
-        );
-    }
-    if let (Some(min), Some(avg), Some(max), Some(dev)) =
-        (stats.min(), stats.avg(), stats.max(), stats.std_dev())
-    {
-        say!(
-            "rtt min/avg/max/stddev = {} / {} / {} / {}",
-            ms(min),
-            ms(avg),
-            ms(max),
-            ms(dev)
-        );
-    }
+fn reason_skipped(probes: u64) -> String {
+    format!("{probes} probes skipped: the computer slept or was too busy")
 }
 
 fn ms(d: Duration) -> String {
     format!("{:.3} ms", d.as_secs_f64() * 1000.0)
-}
-
-fn analyze(path: &Path) -> Result<(), String> {
-    let log = ping_core::read_log(path).map_err(|e| in_file(path, e))?;
-    for (i, run) in log.runs.iter().enumerate() {
-        if i > 0 {
-            say!("");
-        }
-        print_run(run);
-    }
-    if log.runs.is_empty() {
-        say!("The log is empty");
-    }
-    if log.unreadable > 0 {
-        say!("\n{} lines could not be read", log.unreadable);
-    }
-    Ok(())
-}
-
-fn print_run(run: &Run) {
-    let (start, end) = (local(run.start.time), local(run.end()));
-    say!("--- {} ({}) ---", run.start.host, run.start.address);
-    say!(
-        "{} to {} ({})",
-        start.strftime("%Y-%m-%d %H:%M:%S"),
-        end.strftime("%Y-%m-%d %H:%M:%S %:z"),
-        format_span(run.end().duration_since(run.start.time).unsigned_abs())
-    );
-    if !run.start.settings.is_empty() {
-        say!("{}", run.start.settings);
-    }
-    if run.ended.is_none() {
-        say!("The log breaks off here: the program did not end normally, or still runs");
-    }
-    print_stats(&run.stats());
-    if let [half, most, nearly_all] = run.percentiles(&[50.0, 95.0, 99.0])[..] {
-        let (half, most, nearly_all) = (ms(half), ms(most), ms(nearly_all));
-        say!("rtt median/95%/99% = {half} / {most} / {nearly_all}");
-    }
-    if run.skipped > 0 {
-        let n = run.skipped;
-        say!("{n} probes skipped: the computer slept or was too busy");
-    }
-    if run.clock_changes > 0 {
-        let n = run.clock_changes;
-        say!("{n} jumps of the clock: the computer slept or the clock was set");
-    }
-
-    let outages = run.outages();
-    let in_outages: usize = outages.iter().map(|o| o.lost).sum();
-    say!(
-        "{} outages (2 or more lost in a row), {} single losses",
-        outages.len(),
-        run.stats().lost() as usize - in_outages
-    );
-    for outage in &outages {
-        let start = local(outage.start)
-            .strftime("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        say!(
-            "  {start}  {}, {} lost",
-            format_span(outage.duration),
-            outage.lost
-        );
-    }
 }

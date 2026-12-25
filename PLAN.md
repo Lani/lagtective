@@ -55,16 +55,16 @@ Problems found in the review:
 Pinging one host only shows that something along the way failed. Comparing
 several at the same time shows where.
 
-- [ ] Ping several targets at once, in one log
-- [ ] Suggest the targets: the user's own router, the ISP's first hop, and one or
+- [x] Ping several targets at once, in one log
+- [x] Suggest the targets: the user's own router, the ISP's first hop, and one or
       two outside hosts
-- [ ] Find the first hop by raising the TTL, as traceroute does
-- [ ] Show which targets each outage affected. `--analyze` already lists the start
+- [x] Find the first hop by raising the TTL, as traceroute does
+- [x] Show which targets each outage affected. `--analyze` already lists the start
       and duration for one target
-- [ ] Say in the report that routers may limit or ignore pings, so loss at one
+- [x] Say in the report that routers may limit or ignore pings, so loss at one
       hop proves nothing if the hosts beyond it answer
-- [ ] Decide how several targets look in the app, following
-      [DESIGN.md](crates/ping-gui/DESIGN.md)
+- [x] Decide how several targets look in the app, following
+      [DESIGN.md](crates/ping-gui/DESIGN.md): a lane for each below the graph
 
 ## Not planned
 

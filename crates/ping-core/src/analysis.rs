@@ -1,12 +1,14 @@
 //! What a log says about the connection.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use jiff::Timestamp;
 
 use crate::record::{Entry, Probe, ProbeResult, Start};
-use crate::{Config, Outcome, Stats};
+use crate::{Config, Outcome, Stats, Target};
+
+mod compare;
+pub use compare::{Comparison, Group, SharedOutage};
 
 /// The contents of a log file.
 #[derive(Debug, Default)]
@@ -16,7 +18,7 @@ pub struct Log {
     pub unreadable: usize,
 }
 
-/// One run of pings against one host.
+/// One run of pings against one target.
 #[derive(Debug)]
 pub struct Run {
     pub start: Start,
@@ -37,11 +39,15 @@ pub struct Outage {
     /// Until the next reply was asked for, or the last lost probe if there is
     /// none right after.
     pub duration: Duration,
+    /// When the last lost probe was sent.
+    pub last_lost: Timestamp,
     pub lost: usize,
 }
 
 impl Log {
-    pub(crate) fn add(&mut self, entry: Entry, host: &str, address: IpAddr) {
+    /// Add the next entry, which is about `target`. The entries of targets
+    /// that were pinged at the same time may be mixed.
+    pub fn add(&mut self, target: &Target, entry: Entry) {
         let entry = match entry {
             Entry::Start(start) => {
                 self.runs.push(Run::new(start));
@@ -49,29 +55,20 @@ impl Log {
             }
             entry => entry,
         };
-        let same = |run: &Run| run.start.host == host && run.start.address == address;
-        if !self.runs.last().is_some_and(same) {
+        let known = self.runs.iter().rposition(|r| r.start.target == *target);
+        let index = known.unwrap_or_else(|| {
             // The beginning is missing, so assume the usual settings.
-            let (Entry::Probe(Probe { time, .. })
-            | Entry::Skipped { time, .. }
-            | Entry::ClockChange { time, .. }
-            | Entry::Stop { time, .. }) = entry
-            else {
-                return;
-            };
             let config = Config::default();
             self.runs.push(Run::new(Start {
-                time,
-                host: host.to_owned(),
-                address,
+                time: entry.time(),
+                target: target.clone(),
                 interval: config.interval,
                 timeout: config.timeout,
                 settings: String::new(),
             }));
-        }
-        let Some(run) = self.runs.last_mut() else {
-            return;
-        };
+            self.runs.len() - 1
+        });
+        let run = &mut self.runs[index];
         match entry {
             Entry::Probe(probe) => run.probes.push(probe),
             Entry::Skipped { probes, .. } => run.skipped += probes,
@@ -126,11 +123,15 @@ impl Run {
             }
             let first = i;
             let mut end = &self.probes[i];
+            let mut last_lost = end.time;
             loop {
                 i += 1;
                 match self.probes.get(i) {
                     Some(next) if self.is_gap(end, next) => break,
-                    Some(next) if next.result.is_lost() => end = next,
+                    Some(next) if next.result.is_lost() => {
+                        end = next;
+                        last_lost = next.time;
+                    }
                     Some(next) => {
                         if next.result.rtt().is_some() {
                             end = next;
@@ -145,6 +146,7 @@ impl Run {
                 outages.push(Outage {
                     start,
                     duration: end.time.duration_since(start).unsigned_abs(),
+                    last_lost,
                     lost: i - first,
                 });
             }
@@ -220,8 +222,9 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
 
-    const HOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    const HOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
     fn time(secs: i64) -> Timestamp {
         Timestamp::from_second(secs).unwrap()
@@ -230,6 +233,11 @@ mod tests {
     /// One character per second: a digit is a reply in that many ms.
     fn run(results: &str) -> Run {
         let mut log = Log::default();
+        add(&mut log, &Target::new("example.com", HOST), results);
+        log.runs.remove(0)
+    }
+
+    pub(super) fn add(log: &mut Log, target: &Target, results: &str) {
         for (i, c) in results.chars().enumerate() {
             let result = match c {
                 'x' => ProbeResult::Lost { certain: true },
@@ -249,13 +257,8 @@ mod tests {
                 },
             };
             let (seq, time) = (i as u64 + 1, time(i as i64));
-            log.add(
-                Entry::Probe(Probe { seq, time, result }),
-                "example.com",
-                HOST,
-            );
+            log.add(target, Entry::Probe(Probe { seq, time, result }));
         }
-        log.runs.remove(0)
     }
 
     fn outages(results: &str) -> Vec<(i64, u64, usize)> {
@@ -273,6 +276,19 @@ mod tests {
         assert_eq!(outages("1xx!1"), [(1, 1, 2)]);
         assert_eq!(outages("1xx         xx1"), [(1, 1, 2), (12, 2, 2)]);
         assert_eq!(outages("11!!1"), []);
+    }
+
+    #[test]
+    fn mixed_targets_are_kept_apart() {
+        let mut log = Log::default();
+        let targets = [Target::new("a", HOST), Target::new("b", HOST)];
+        for _ in 0..3 {
+            for (target, result) in targets.iter().zip(["1", "x"]) {
+                add(&mut log, target, result);
+            }
+        }
+        let lost: Vec<_> = log.runs.iter().map(|r| r.stats().lost()).collect();
+        assert_eq!(lost, [0, 3]);
     }
 
     #[test]

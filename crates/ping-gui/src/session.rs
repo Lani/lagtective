@@ -1,8 +1,10 @@
-//! One run of pings against one host, driven by a background thread, or a log
-//! of earlier ones.
+//! Pings of one or more hosts and the routers on the way, driven by background
+//! threads, or a log of earlier ones.
 
-use std::collections::{BTreeMap, HashMap};
-use std::net::IpAddr;
+use std::collections::BTreeMap;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -13,9 +15,15 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime, tz::TimeZone};
 use ping_core::{
-    Config, Entry, Event, Family, LogFile, Outage, ProbeResult, Recorder, Stats, format_span,
-    is_gap,
+    Config, Entry, Event, Family, Log, LogFile, ProbeResult, Recorder, Run, Stats, Step, Target,
+    find_path, format_span, is_gap,
 };
+
+/// More do not fit below the graph.
+const MAX_TRACKS: usize = 8;
+
+/// How long to wait before looking for the routers again, if nothing answered.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// One finished probe.
 pub struct Sample {
@@ -75,23 +83,168 @@ pub enum Phase {
     Opened(String),
 }
 
+/// The first number is the place of the track it is about.
 enum Message {
-    Resolved(IpAddr),
-    Sent(u64, Instant, SystemTime),
-    Done(u64, Result<f32, Missing>, Stats),
-    Late(u64, f32, Stats),
+    Resolved(Vec<IpAddr>),
+    Routers(Vec<Target>),
+    Sent(usize, u64, Instant, SystemTime),
+    Done(usize, u64, Result<f32, Missing>, Stats),
+    Late(usize, u64, f32, Stats),
     Failed(String),
 }
 
-pub struct Session {
-    pub host: String,
+/// The pings of one host or router.
+pub struct Track {
+    name: String,
     pub address: Option<IpAddr>,
-    pub phase: Phase,
+    /// How many steps away it is, if it is a router.
+    pub hop: Option<u8>,
     pub samples: Vec<Sample>,
     pub stats: Stats,
-    interval: Duration,
+    pub interval: Duration,
     /// When the probes that have no result yet were sent, by number.
     waiting: BTreeMap<u64, (f64, Timestamp)>,
+}
+
+impl Track {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            address: None,
+            hop: None,
+            samples: Vec::new(),
+            stats: Stats::default(),
+            interval: Config::default().interval,
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    fn of(target: &Target) -> Self {
+        Self {
+            address: Some(target.address),
+            hop: target.hop_number(),
+            ..Self::new(&target.host)
+        }
+    }
+
+    /// "Hop 2" or the host.
+    pub fn label(&self) -> String {
+        match self.hop {
+            Some(hop) => format!("Hop {hop}"),
+            None => self.name.clone(),
+        }
+    }
+
+    /// With the address, unless that is the name.
+    pub fn title(&self) -> String {
+        match self.address.filter(|a| a.to_string() != self.name) {
+            Some(address) => format!("{} ({address})", self.label()),
+            None => self.label(),
+        }
+    }
+
+    /// Keeps the samples in the order they were sent, as a quick reply can
+    /// overtake a slow one.
+    fn add(&mut self, seq: u64, (sent, time): (f64, Timestamp), result: Result<f32, Missing>) {
+        let place = self.samples.partition_point(|s| s.seq < seq);
+        let previous = place.checked_sub(1).map(|i| self.samples[i].sent);
+        let sample = Sample {
+            seq,
+            sent,
+            time,
+            result,
+            late: false,
+            after_gap: previous.is_some_and(|p| is_gap(self.interval, sent - p)),
+        };
+        self.samples.insert(place, sample);
+    }
+
+    /// When the newest probe that has no result yet was sent.
+    pub fn in_flight(&self) -> Option<f64> {
+        self.waiting.last_key_value().map(|(_, sent)| sent.0)
+    }
+
+    /// Consecutive lost probes at the end.
+    pub fn losing_streak(&self) -> usize {
+        let lost = self.samples.iter().rev();
+        lost.take_while(|s| s.result.as_ref().is_err_and(Missing::is_lost))
+            .count()
+    }
+
+    /// Whether at least half of the probes in this time were answered.
+    pub fn answered(&self, from: f64, to: f64) -> bool {
+        let margin = self.interval.as_secs_f64() / 2.0;
+        let start = self.samples.partition_point(|s| s.sent < from - margin);
+        let end = self.samples.partition_point(|s| s.sent <= to + margin);
+        let probes = &self.samples[start..end.max(start)];
+        let answered = probes.iter().filter(|s| s.result.is_ok()).count();
+        answered > 0 && answered * 2 >= probes.len()
+    }
+}
+
+/// An outage, and what is known about its cause.
+#[derive(Clone)]
+pub struct Fault {
+    start: Timestamp,
+    duration: Duration,
+    /// Every host was out, not only one of them.
+    pub shared: bool,
+    /// Where the fault was, or the host that was out.
+    place: String,
+}
+
+impl Fault {
+    /// `seconds` is how long it lasted, as far as known.
+    pub fn text(&self, seconds: f64) -> String {
+        let span = format_span(Duration::from_secs_f64(seconds.max(0.0)));
+        if self.shared {
+            format!("Outage of {span}{}", self.place)
+        } else {
+            format!("Only {} was out, for {span}", self.place)
+        }
+    }
+}
+
+fn find_faults(log: &Log) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    for group in log.groups() {
+        let found = group.compare();
+        let several = group.runs.len() > 1;
+        faults.extend(found.shared.iter().map(|outage| {
+            let place = match outage.place(|target| target.host.clone()) {
+                Some(place) => format!(" {place}"),
+                None if several => ", place unclear".to_owned(),
+                None => String::new(),
+            };
+            Fault {
+                start: outage.start,
+                duration: outage.duration,
+                shared: true,
+                place,
+            }
+        }));
+        faults.extend(found.partial.iter().map(|(target, outage)| Fault {
+            start: outage.start,
+            duration: outage.duration,
+            shared: false,
+            place: target.host.clone(),
+        }));
+    }
+    faults.sort_by_key(|fault| fault.start);
+    faults
+}
+
+/// Reads like the track that is shown: `session.samples` are its samples.
+pub struct Session {
+    /// As it is in the host field: one or more names.
+    pub host: String,
+    pub phase: Phase,
+    /// The hosts, and then the routers. Never empty.
+    pub tracks: Vec<Track>,
+    shown: usize,
+    faults: Vec<Fault>,
+    /// How often the faults were looked for when these were copied.
+    searches: u64,
     epoch: Instant,
     started: ZonedDateTime,
     /// Seconds that the computer slept. On Linux `epoch` does not know.
@@ -103,40 +256,84 @@ pub struct Session {
     archive: Arc<Mutex<Archive>>,
 }
 
-/// The log of a session, and the file it is saved to. The background thread
-/// adds to it, so that saving goes on while the window is hidden.
+impl Deref for Session {
+    type Target = Track;
+
+    fn deref(&self) -> &Track {
+        &self.tracks[self.shown]
+    }
+}
+
+/// The log of a session, and the file it is saved to. The background threads
+/// add to it, so that saving goes on while the window is hidden.
 #[derive(Default)]
 struct Archive {
-    entries: Vec<Entry>,
+    /// In the order of the tracks.
+    targets: Vec<Target>,
+    /// With the place of the target each is about.
+    entries: Vec<(usize, Entry)>,
+    /// The same by target, to look for faults.
+    log: Log,
+    /// Whether the last probe of each target was lost.
+    losing: Vec<bool>,
+    faults: Vec<Fault>,
+    searches: u64,
     file: Option<LogFile>,
     path: Option<PathBuf>,
     problem: Option<String>,
     ended: bool,
-    /// How many times something was written to the file.
+    /// How many times a result of the first host was written to the file.
     written: u64,
 }
 
 impl Archive {
-    fn add(&mut self, entries: Vec<Entry>) {
-        if let Some(file) = &mut self.file {
-            if !entries.is_empty() {
-                file.write(&entries);
-                self.written += 1;
-            }
+    /// Returns the place of the first one.
+    fn add_targets(&mut self, targets: &[Target]) -> usize {
+        let first = self.targets.len();
+        self.targets.extend_from_slice(targets);
+        self.losing.resize(self.targets.len(), false);
+        first
+    }
+
+    fn add(&mut self, track: usize, entries: Vec<Entry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let target = &self.targets[track];
+        if let Some(file) = &self.file {
+            file.write(target, &entries);
+            // Once per moment, not once for each target.
+            self.written += u64::from(track == 0);
             if let Some(problem) = file.problem() {
                 self.fail(problem);
             }
         }
-        self.entries.extend(entries);
+        let mut changed = false;
+        for entry in entries {
+            if let Entry::Probe(probe) = &entry {
+                let lost = probe.result.is_lost();
+                changed |= lost || self.losing[track];
+                self.losing[track] = lost;
+            }
+            self.log.add(&self.targets[track], entry.clone());
+            self.entries.push((track, entry));
+        }
+        // Nothing new can be found while all goes well.
+        if changed {
+            self.faults = find_faults(&self.log);
+            self.searches += 1;
+        }
     }
 
     /// Write what there is, and from now on also what is added.
     fn save(&mut self, path: PathBuf) {
-        let mut file = match LogFile::create(&path) {
+        let file = match LogFile::create(&path) {
             Ok(file) => file,
             Err(e) => return self.fail(e.to_string()),
         };
-        file.write(&self.entries);
+        for (track, entry) in &self.entries {
+            file.write(&self.targets[*track], std::slice::from_ref(entry));
+        }
         self.written += 1;
         self.path = Some(path);
         self.problem = None;
@@ -159,25 +356,35 @@ fn lock(archive: &Mutex<Archive>) -> MutexGuard<'_, Archive> {
 }
 
 impl Session {
+    /// `host` is what [`parse_hosts`] made of it.
     pub fn start(host: String, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
         let mut session = Self::idle(host, Instant::now(), ZonedDateTime::now());
         session.messages = Some(rx);
-        let (host, stop, ctx) = (session.host.clone(), session.stop.clone(), ctx.clone());
-        let archive = session.archive.clone();
-        thread::spawn(move || work(&host, &stop, &tx, &archive, &ctx));
+        let worker = Worker {
+            stop: session.stop.clone(),
+            tx,
+            archive: session.archive.clone(),
+            answered: AtomicBool::new(false),
+            ctx: ctx.clone(),
+        };
+        let hosts: Vec<_> = session.tracks.iter().map(|t| t.name.clone()).collect();
+        thread::spawn(move || worker.work(&hosts));
         session
     }
 
     fn idle(host: String, epoch: Instant, started: ZonedDateTime) -> Self {
+        let mut tracks: Vec<_> = host.split_whitespace().map(Track::new).collect();
+        if tracks.is_empty() {
+            tracks.push(Track::new(""));
+        }
         Self {
             host,
-            address: None,
             phase: Phase::LookingUp,
-            samples: Vec::new(),
-            stats: Stats::default(),
-            interval: Config::default().interval,
-            waiting: BTreeMap::new(),
+            tracks,
+            shown: 0,
+            faults: Vec::new(),
+            searches: 0,
             epoch,
             started,
             slept: 0.0,
@@ -188,52 +395,102 @@ impl Session {
         }
     }
 
-    /// Read a log. If it is about several hosts, take the one with most pings.
+    /// Read a log. If it is about several hosts, it first shows one with about
+    /// as many pings as any. A router is only first if there is nothing else.
     pub fn open(path: &Path) -> Result<Self, String> {
         let log = ping_core::read_log(path).map_err(|e| e.to_string())?;
-        let mut pings = HashMap::<&str, usize>::new();
-        for run in &log.runs {
-            *pings.entry(&run.start.host).or_default() += run.probes.len();
-        }
-        let most = pings.iter().max_by_key(|(host, count)| (**count, **host));
-        let Some((host, 1..)) = most.map(|(host, count)| (host.to_string(), *count)) else {
+        let (tracks, others) = choose_tracks(&log);
+        let starts = tracks.iter().flatten().map(|run| run.start.time);
+        let Some(first) = starts.min() else {
             return Err("there are no pings in it".to_owned());
         };
-        let others = pings.len() - 1;
-        let mut runs: Vec<_> = log.runs.iter().filter(|r| r.start.host == host).collect();
-        runs.sort_by_key(|run| run.start.time);
+        let tracks: Vec<_> = tracks.iter().map(|runs| read_track(runs, first)).collect();
 
-        let zone = TimeZone::system();
-        let first = runs[0].start.time;
-        let mut session = Self::idle(host, Instant::now(), first.to_zoned_datetime(zone.clone()));
-        let mut outages = Vec::new();
-        for run in &runs {
-            session.address = Some(run.start.address);
-            session.interval = run.start.interval;
-            for probe in &run.probes {
-                if probe.result == ProbeResult::Unfinished {
-                    continue;
-                }
-                session.stats.add(&probe.result);
-                // The graph needs times that only go up, even if the clock
-                // was set back.
-                let sent = probe.time.duration_since(first).as_secs_f64();
-                let sent = session.samples.last().map_or(sent, |s| s.sent.max(sent));
-                let seq = session.samples.len() as u64 + 1;
-                session.add(seq, (sent, probe.time), read(&probe.result));
-                if let (ProbeResult::Reply { late: true, .. }, Some(sample)) =
-                    (&probe.result, session.samples.last_mut())
-                {
-                    sample.late = true;
-                }
+        let hosts: Vec<_> = tracks.iter().filter(|t| t.hop.is_none()).collect();
+        let host = match hosts[..] {
+            [] => tracks[0].name.clone(),
+            _ => {
+                let names: Vec<_> = hosts.iter().map(|t| t.name.as_str()).collect();
+                names.join(" ")
             }
-            outages.extend(run.outages());
-        }
-        let last = session.samples.last().map_or(first, |s| s.time);
-        let end = last.to_zoned_datetime(zone);
-        session.show_dates = session.started.date() != end.date();
-        session.phase = Phase::Opened(describe(&session.started, &end, &outages, others));
+        };
+        let zone = TimeZone::system();
+        let started = first.to_zoned_datetime(zone.clone());
+        let last = tracks.iter().filter_map(|t| t.samples.last());
+        let end = last.map(|s| s.time).max().unwrap_or(first);
+        let end = end.to_zoned_datetime(zone);
+        let faults = find_faults(&log);
+        let summary = describe(&started, &end, &faults, others);
+        let show_dates = started.date() != end.date();
+        let mut session = Self::idle(host, Instant::now(), started);
+        session.tracks = tracks;
+        session.faults = faults;
+        session.show_dates = show_dates;
+        session.phase = Phase::Opened(summary);
         Ok(session)
+    }
+
+    /// The places of the tracks from near to far: routers, then hosts.
+    pub fn lanes(&self) -> Vec<usize> {
+        let mut lanes: Vec<_> = (0..self.tracks.len()).collect();
+        lanes.sort_by_key(|i| (self.tracks[*i].hop.is_none(), self.tracks[*i].hop));
+        lanes
+    }
+
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
+
+    pub fn show_track(&mut self, track: usize) {
+        self.shown = track.min(self.tracks.len() - 1);
+    }
+
+    /// Every outage with its begin and end in seconds since the start.
+    pub fn faults(&self) -> impl DoubleEndedIterator<Item = (f64, f64, &Fault)> {
+        let started = self.started.timestamp();
+        let recent = self.recent_outage();
+        self.faults.iter().map(move |fault| {
+            let start = fault.start.duration_since(started).as_secs_f64();
+            let mut end = start + fault.duration.as_secs_f64();
+            // The last pings are only searched once no late reply can come.
+            if let Some((from, to)) = recent
+                && fault.shared
+                && from <= end
+                && start <= to
+            {
+                end = end.max(to);
+            }
+            (start, end, fault)
+        })
+    }
+
+    /// Begin and end of an outage of all hosts that goes on or was a moment
+    /// ago. Its place may not be known yet.
+    pub fn recent_outage(&self) -> Option<(f64, f64)> {
+        if !self.is_active() {
+            return None;
+        }
+        let config = Config::default();
+        let recent = (config.timeout + config.late_window + 3 * config.interval).as_secs_f64();
+        let hosts = self.tracks.iter().filter(|t| t.hop.is_none());
+        let outages = hosts.map(|track| {
+            let samples = &track.samples;
+            let is_lost = |s: &Sample| s.result.as_ref().is_err_and(Missing::is_lost);
+            // Only look at the last few, as there can be a day of them.
+            let oldest = samples.last()?.sent - recent;
+            let start = samples.partition_point(|s| s.sent < oldest);
+            let last = start + samples[start..].iter().rposition(is_lost)?;
+            let before = samples[..last].iter().rposition(|s| !is_lost(s));
+            let first = before.map_or(0, |i| i + 1);
+            let end = samples.get(last + 1).unwrap_or(&samples[last]);
+            (first < last).then_some((samples[first].sent, end.sent))
+        });
+        // None at all if one of them had none.
+        let outages: Option<Vec<_>> = outages.collect();
+        let shared = outages?
+            .into_iter()
+            .reduce(|a, b| (a.0.max(b.0), a.1.min(b.1)))?;
+        (shared.0 < shared.1).then_some(shared)
     }
 
     /// Ask where to save the log. The rest of the session is added as well.
@@ -273,7 +530,7 @@ impl Session {
     #[cfg(test)]
     pub fn write_more(&self) {
         let time = self.started.timestamp();
-        lock(&self.archive).add(vec![Entry::Skipped { time, probes: 1 }]);
+        lock(&self.archive).add(0, vec![Entry::Skipped { time, probes: 1 }]);
     }
 
     /// Why saving failed. Reported once.
@@ -290,17 +547,22 @@ impl Session {
         }
     }
 
-    /// Take in what the background thread reported. Returns the number of
-    /// finished probes.
+    /// Take in what the background threads reported. Returns the number of
+    /// finished probes of the track that is shown.
     pub fn update(&mut self) -> usize {
         let before = self.samples.len();
         while let Some(message) = self.messages.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match message {
-                Message::Resolved(address) => {
-                    self.address = Some(address);
+                Message::Resolved(addresses) => {
+                    for (track, address) in self.tracks.iter_mut().zip(addresses) {
+                        track.address = Some(address);
+                    }
                     self.phase = Phase::Running;
                 }
-                Message::Sent(seq, at, time) => {
+                Message::Routers(routers) => {
+                    self.tracks.extend(routers.iter().map(Track::of));
+                }
+                Message::Sent(track, seq, at, time) => {
                     let time = Timestamp::try_from(time).unwrap_or(self.started.timestamp());
                     let passed = at.saturating_duration_since(self.epoch).as_secs_f64();
                     let shown = time.duration_since(self.started.timestamp()).as_secs_f64();
@@ -308,21 +570,24 @@ impl Session {
                     if shown - passed - self.slept > 2.0 {
                         self.slept = shown - passed;
                     }
-                    self.waiting.insert(seq, (passed + self.slept, time));
+                    let sent = (passed + self.slept, time);
+                    self.tracks[track].waiting.insert(seq, sent);
                 }
-                Message::Done(seq, result, stats) => {
-                    if let Some(sent) = self.waiting.remove(&seq) {
-                        self.add(seq, sent, result);
-                        self.stats = stats;
+                Message::Done(track, seq, result, stats) => {
+                    let track = &mut self.tracks[track];
+                    if let Some(sent) = track.waiting.remove(&seq) {
+                        track.add(seq, sent, result);
+                        track.stats = stats;
                     }
                 }
-                Message::Late(seq, ms, stats) => {
-                    let found = self.samples.binary_search_by_key(&seq, |s| s.seq);
+                Message::Late(track, seq, ms, stats) => {
+                    let track = &mut self.tracks[track];
+                    let found = track.samples.binary_search_by_key(&seq, |s| s.seq);
                     if let Ok(i) = found {
-                        self.samples[i].result = Ok(ms);
-                        self.samples[i].late = true;
+                        track.samples[i].result = Ok(ms);
+                        track.samples[i].late = true;
                     }
-                    self.stats = stats;
+                    track.stats = stats;
                 }
                 Message::Failed(reason) => {
                     self.end();
@@ -330,28 +595,14 @@ impl Session {
                 }
             }
         }
+        // Also after a stop, as the last results are only then final.
+        if let Ok(archive) = self.archive.try_lock()
+            && archive.searches != self.searches
+        {
+            self.faults.clone_from(&archive.faults);
+            self.searches = archive.searches;
+        }
         self.samples.len() - before
-    }
-
-    /// Keeps the samples in the order they were sent, as a quick reply can
-    /// overtake a slow one.
-    fn add(&mut self, seq: u64, (sent, time): (f64, Timestamp), result: Result<f32, Missing>) {
-        let place = self.samples.partition_point(|s| s.seq < seq);
-        let previous = place.checked_sub(1).map(|i| self.samples[i].sent);
-        let sample = Sample {
-            seq,
-            sent,
-            time,
-            result,
-            late: false,
-            after_gap: previous.is_some_and(|p| is_gap(self.interval, sent - p)),
-        };
-        self.samples.insert(place, sample);
-    }
-
-    /// When the newest probe that has no result yet was sent.
-    pub fn in_flight(&self) -> Option<f64> {
-        self.waiting.last_key_value().map(|(_, sent)| sent.0)
     }
 
     /// Takes effect at once; the thread winds down by itself.
@@ -365,7 +616,9 @@ impl Session {
     fn end(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.messages = None;
-        self.waiting.clear();
+        for track in &mut self.tracks {
+            track.waiting.clear();
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -399,19 +652,9 @@ impl Session {
         sample.time.to_zoned_datetime(zone)
     }
 
-    /// Consecutive lost probes at the end.
-    pub fn losing_streak(&self) -> usize {
-        let lost = self.samples.iter().rev();
-        lost.take_while(|s| s.result.as_ref().is_err_and(Missing::is_lost))
-            .count()
-    }
-
-    /// The whole log as text, for the clipboard.
+    /// All pings of the track that is shown as text, for the clipboard.
     pub fn as_text(&self) -> String {
-        let mut text = format!("Ping {}", self.host);
-        if let Some(address) = self.address.filter(|a| a.to_string() != self.host) {
-            text += &format!(" ({address})");
-        }
+        let mut text = format!("Ping {}", self.title());
         let stats = &self.stats;
         text += &format!("\n{} sent, {} received", stats.sent, stats.received);
         if stats.late > 0 {
@@ -450,10 +693,54 @@ impl Session {
         let epoch = Instant::now() - Duration::from_secs(age);
         let mut session = Self::idle(host.to_owned(), epoch, started);
         session.phase = Phase::Running;
-        session.address = "93.184.215.14".parse().ok();
+        let target = Target::new(host, "93.184.215.14".parse().unwrap());
+        session.tracks = vec![Track::of(&target)];
+        lock(&session.archive).add_targets(&[target]);
         for (i, latency) in latencies.iter().enumerate() {
             session.record(i as f64, *latency);
         }
+        session
+    }
+
+    /// Several targets that were pinged at the same moments, hosts first.
+    #[cfg(test)]
+    pub fn recorded_all(results: &[(Target, Vec<Option<f32>>)]) -> Self {
+        let mut session = Self::recorded("", &vec![None; results[0].1.len()]);
+        let (targets, _): (Vec<_>, Vec<_>) = results.iter().cloned().unzip();
+        session.tracks = targets.iter().map(Track::of).collect();
+        let names = targets.iter().filter(|t| t.hop_number().is_none());
+        session.host = names.map(|t| t.host.as_str()).collect::<Vec<_>>().join(" ");
+        *lock(&session.archive) = Archive::default();
+        lock(&session.archive).add_targets(&targets);
+        for (track, (target, latencies)) in results.iter().enumerate() {
+            session.shown = track;
+            let entry = |(i, latency): (usize, &Option<f32>)| {
+                Entry::Probe(ping_core::Probe {
+                    seq: i as u64 + 1,
+                    time: session.clock(i as f64).timestamp(),
+                    result: match latency {
+                        Some(ms) => ProbeResult::Reply {
+                            from: target.address,
+                            rtt: Duration::from_secs_f32(ms / 1000.0),
+                            ttl: None,
+                            late: false,
+                        },
+                        None => ProbeResult::Lost { certain: true },
+                    },
+                })
+            };
+            let entries = latencies.iter().enumerate().map(entry).collect();
+            lock(&session.archive).add(track, entries);
+            for (i, latency) in latencies.iter().enumerate() {
+                session.record(i as f64, *latency);
+            }
+        }
+        // One target after the other is not how they come in otherwise.
+        let mut archive = lock(&session.archive);
+        archive.faults = find_faults(&archive.log);
+        archive.searches += 1;
+        drop(archive);
+        session.shown = 0;
         session
     }
 
@@ -478,10 +765,11 @@ impl Session {
         // Make it something that already happened.
         let latest = Instant::now() - Duration::from_secs_f64(sent);
         self.epoch = self.epoch.min(latest);
-        self.stats.record(&result);
         let time = self.clock(sent).timestamp();
-        let seq = self.samples.len() as u64 + 1;
-        self.add(seq, (sent, time), read(&ProbeResult::from(&result)));
+        let track = &mut self.tracks[self.shown];
+        track.stats.record(&result);
+        let seq = track.samples.len() as u64 + 1;
+        track.add(seq, (sent, time), read(&ProbeResult::from(&result)));
     }
 }
 
@@ -492,12 +780,7 @@ impl Drop for Session {
 }
 
 /// For example "25 Dec 2026, 18:29–19:40 · 3 outages, longest 2 min 5 s".
-fn describe(
-    start: &ZonedDateTime,
-    end: &ZonedDateTime,
-    outages: &[Outage],
-    others: usize,
-) -> String {
+fn describe(start: &ZonedDateTime, end: &ZonedDateTime, faults: &[Fault], others: usize) -> String {
     let same_day = start.date() == end.date();
     let mut text = format!(
         "{}{}",
@@ -508,8 +791,8 @@ fn describe(
             " – %-d %b %Y, %H:%M"
         })
     );
-    let longest = outages.iter().map(|o| o.duration).max();
-    text += &match (outages.len(), longest.map(format_span)) {
+    let outages = faults.iter().filter(|f| f.shared).map(|f| f.duration);
+    text += &match (outages.clone().count(), outages.max().map(format_span)) {
         (1, Some(span)) => format!(" · 1 outage of {span}"),
         (n, Some(span)) => format!(" · {n} outages, longest {span}"),
         (_, None) => " · No outages".to_owned(),
@@ -522,67 +805,223 @@ fn describe(
     text
 }
 
-fn work(
-    host: &str,
-    stop: &AtomicBool,
-    tx: &Sender<Message>,
-    archive: &Mutex<Archive>,
-    ctx: &egui::Context,
-) {
-    // Sending only fails once the session is gone, and then `stop` is set.
-    let send = |message| {
-        _ = tx.send(message);
-        ctx.request_repaint();
-    };
-    let target = match ping_core::resolve(host, Family::Any) {
-        Ok(target) => target,
-        Err(_) => {
-            return send(Message::Failed(format!(
-                "Couldn’t find “{host}”. Check the spelling and your connection."
-            )));
+/// The runs to show of each target, and how many targets are left out.
+fn choose_tracks(log: &Log) -> (Vec<Vec<&Run>>, usize) {
+    let pings = |runs: &[&Run]| runs.iter().map(|run| run.probes.len()).sum::<usize>();
+    let mut tracks: Vec<Vec<&Run>> = Vec::new();
+    for run in &log.runs {
+        let target = &run.start.target;
+        // The address of a host can change. Another router is another router.
+        let same = |runs: &Vec<&Run>| {
+            let known = &runs[0].start.target;
+            known.host == target.host
+                && (target.hop_number().is_none() || known.address == target.address)
+        };
+        match tracks.iter_mut().find(|runs| same(runs)) {
+            Some(runs) => runs.push(run),
+            None => tracks.push(vec![run]),
         }
-    };
-    send(Message::Resolved(target.ip()));
+    }
+    tracks.retain(|runs| pings(runs) > 0);
+    let count = tracks.len();
+    let (mut routers, mut hosts): (Vec<_>, Vec<_>) = tracks
+        .into_iter()
+        .partition(|runs| runs[0].start.target.hop_number().is_some());
+    // The log can end between the pings of two hosts, so a few less is as many.
+    let most = hosts.iter().map(|runs| pings(runs)).max().unwrap_or(0);
+    let first = hosts.iter().position(|runs| pings(runs) * 10 >= most * 9);
+    if let Some(first) = first {
+        let first = hosts.remove(first);
+        hosts.sort_by_key(|runs| std::cmp::Reverse(pings(runs)));
+        hosts.insert(0, first);
+    }
+    hosts.truncate(MAX_TRACKS - routers.len().min(MAX_TRACKS / 2));
+    routers.truncate(MAX_TRACKS - hosts.len());
+    hosts.append(&mut routers);
+    let others = count - hosts.len();
+    (hosts, others)
+}
 
-    let config = Config::default();
-    let (mut recorder, start) = Recorder::start(host, target.ip(), &config);
-    lock(archive).add(vec![start]);
-    let mut stats = Stats::default();
-    let result = ping_core::run(target, &config, stop, |event| {
-        let entries = recorder.event(&event);
-        if !entries.is_empty() {
-            lock(archive).add(entries);
-        }
-        match event {
-            Event::Sent { seq, at, time } => send(Message::Sent(seq, at, time)),
-            Event::Done { seq, result, .. } => {
-                stats.record(result);
-                let result = read(&ProbeResult::from(result));
-                send(Message::Done(seq, result, stats.clone()));
+/// The probes of all runs, with times relative to `first`.
+fn read_track(runs: &[&Run], first: Timestamp) -> Track {
+    let mut track = Track::of(&runs[0].start.target);
+    let mut runs = runs.to_vec();
+    runs.sort_by_key(|run| run.start.time);
+    for run in runs {
+        track.address = Some(run.start.target.address);
+        track.interval = run.start.interval;
+        for probe in &run.probes {
+            if probe.result == ProbeResult::Unfinished {
+                continue;
             }
-            Event::Late { seq, rtt, .. } => {
-                stats.record_late(rtt);
-                send(Message::Late(seq, to_ms(rtt), stats.clone()));
+            track.stats.add(&probe.result);
+            // The graph needs times that only go up, even if the clock was
+            // set back.
+            let sent = probe.time.duration_since(first).as_secs_f64();
+            let sent = track.samples.last().map_or(sent, |s| s.sent.max(sent));
+            let seq = track.samples.len() as u64 + 1;
+            track.add(seq, (sent, probe.time), read(&probe.result));
+            if let (ProbeResult::Reply { late: true, .. }, Some(sample)) =
+                (&probe.result, track.samples.last_mut())
+            {
+                sample.late = true;
             }
-            Event::Skipped { .. } | Event::GaveUp { .. } => {}
         }
-    });
-    let reason = match &result {
-        Ok(_) => "stopped".to_owned(),
-        Err(e) => format!("error: {e}"),
-    };
-    {
-        let mut archive = lock(archive);
-        archive.add(recorder.finish(&stats, &reason));
+    }
+    track
+}
+
+/// What the background threads of a session share.
+struct Worker {
+    stop: Arc<AtomicBool>,
+    tx: Sender<Message>,
+    archive: Arc<Mutex<Archive>>,
+    /// Whether any host has replied yet.
+    answered: AtomicBool,
+    ctx: egui::Context,
+}
+
+impl Worker {
+    fn send(&self, message: Message) {
+        // This only fails once the session is gone, and then `stop` is set.
+        _ = self.tx.send(message);
+        self.ctx.request_repaint();
+    }
+
+    fn work(&self, hosts: &[String]) {
+        let mut targets = Vec::new();
+        for host in hosts {
+            let Ok(address) = ping_core::resolve(host, Family::Any) else {
+                return self.send(Message::Failed(format!(
+                    "Couldn’t find “{host}”. Check the spelling and your connection."
+                )));
+            };
+            targets.push((Target::new(host, address.ip()), address));
+        }
+        let addresses = targets.iter().map(|(target, _)| target.address);
+        self.send(Message::Resolved(addresses.collect()));
+
+        let start = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| self.ping_routers(&targets, start));
+            let mut errors = self.ping(&targets);
+            if errors.len() == targets.len() {
+                let e = errors.swap_remove(0);
+                self.send(Message::Failed(format!("Couldn’t start pinging: {e}")));
+            }
+            // Without the hosts, the routers are of no use.
+            self.stop.store(true, Ordering::Relaxed);
+        });
+        let mut archive = lock(&self.archive);
         archive.ended = true;
         if let Some(file) = archive.file.take()
             && let Err(problem) = file.close()
         {
             archive.fail(problem);
         }
+        drop(archive);
+        self.ctx.request_repaint();
     }
-    if let Err(e) = result {
-        send(Message::Failed(format!("Couldn’t start pinging: {e}")));
+
+    /// Find the routers on the way to the first host, and ping them as well.
+    fn ping_routers(&self, hosts: &[(Target, SocketAddr)], start: Instant) {
+        let mut tries = 0;
+        let mut routers = loop {
+            let routers = find_path(hosts[0].1, &self.stop);
+            tries += 1;
+            // If the connection is down now, more can be found later. But some
+            // hosts never answer.
+            if self.answered.load(Ordering::Relaxed) || (tries >= 3 && !routers.is_empty()) {
+                break routers;
+            }
+            if !self.wait_until(Instant::now() + RETRY) {
+                return;
+            }
+        };
+        routers.retain(|router| hosts.iter().all(|(host, _)| host.address != router.address));
+        // Ping them at the same moments as the hosts, to compare them.
+        let interval = Config::default().interval;
+        let rounds = start.elapsed().as_secs_f64() / interval.as_secs_f64();
+        if routers.is_empty() || !self.wait_until(start + interval.mul_f64(rounds.ceil())) {
+            return;
+        }
+        self.send(Message::Routers(routers.clone()));
+        let address = |router: Target| {
+            let address = (router.address, 0).into();
+            (router, address)
+        };
+        let routers: Vec<_> = routers.into_iter().map(address).collect();
+        // One that cannot be pinged just has no results.
+        self.ping(&routers);
+    }
+
+    /// Returns false if the session was stopped before.
+    fn wait_until(&self, time: Instant) -> bool {
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            let left = time.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
+    /// Ping until stopped. Returns the errors of those that failed.
+    fn ping(&self, targets: &[(Target, SocketAddr)]) -> Vec<io::Error> {
+        let config = Config::default();
+        let (names, addresses): (Vec<_>, Vec<_>) = targets.iter().cloned().unzip();
+        let first = lock(&self.archive).add_targets(&names);
+        let mut recorders = Vec::new();
+        for (i, target) in names.iter().enumerate() {
+            let (recorder, start) = Recorder::start(target, &config);
+            lock(&self.archive).add(first + i, vec![start]);
+            recorders.push((Some(recorder), Stats::default()));
+        }
+        let mut errors = Vec::new();
+        ping_core::run_many(&addresses, &config, &self.stop, |i, step| {
+            let track = first + i;
+            let (recorder, stats) = &mut recorders[i];
+            let event = match step {
+                Step::Event(event) => event,
+                Step::Ended(result) => {
+                    let reason = match &result {
+                        Ok(_) => "stopped".to_owned(),
+                        Err(e) => format!("error: {e}"),
+                    };
+                    if let Some(recorder) = recorder.take() {
+                        lock(&self.archive).add(track, recorder.finish(stats, &reason));
+                    }
+                    errors.extend(result.err());
+                    return;
+                }
+            };
+            if let Some(recorder) = recorder {
+                let entries = recorder.event(&event);
+                if !entries.is_empty() {
+                    lock(&self.archive).add(track, entries);
+                }
+            }
+            match event {
+                Event::Sent { seq, at, time } => self.send(Message::Sent(track, seq, at, time)),
+                Event::Done { seq, result, .. } => {
+                    stats.record(result);
+                    let result = read(&ProbeResult::from(result));
+                    if result.is_ok() && first == 0 {
+                        self.answered.store(true, Ordering::Relaxed);
+                    }
+                    self.send(Message::Done(track, seq, result, stats.clone()));
+                }
+                Event::Late { seq, rtt, .. } => {
+                    stats.record_late(rtt);
+                    self.send(Message::Late(track, seq, to_ms(rtt), stats.clone()));
+                }
+                Event::Skipped { .. } | Event::GaveUp { .. } => {}
+            }
+        });
+        errors
     }
 }
 
@@ -606,8 +1045,20 @@ fn read(result: &ProbeResult) -> Result<f32, Missing> {
     })
 }
 
+/// The hosts in what was typed, with a space between them.
+pub fn parse_hosts(input: &str) -> String {
+    let mut hosts: Vec<String> = Vec::new();
+    for part in input.split(|c: char| c.is_whitespace() || c == ',') {
+        let host = parse_host(part);
+        if !host.is_empty() && !hosts.contains(&host) && hosts.len() < MAX_TRACKS / 2 {
+            hosts.push(host);
+        }
+    }
+    hosts.join(" ")
+}
+
 /// Find the host in whatever was typed or pasted, such as a web address.
-pub fn parse_host(input: &str) -> String {
+fn parse_host(input: &str) -> String {
     let mut s = input.trim();
     if let Some((_, rest)) = s.split_once("://") {
         s = rest;
@@ -659,6 +1110,18 @@ mod tests {
     }
 
     #[test]
+    fn finds_several_hosts() {
+        for (input, hosts) in [
+            ("example.com", "example.com"),
+            ("1.1.1.1, 8.8.8.8  1.1.1.1", "1.1.1.1 8.8.8.8"),
+            ("https://a.example/x b.example:80", "a.example b.example"),
+            (" , ", ""),
+        ] {
+            assert_eq!(parse_hosts(input), hosts, "{input}");
+        }
+    }
+
+    #[test]
     fn formats_latency() {
         for (ms, text) in [
             (0.04, "0.04"),
@@ -679,10 +1142,11 @@ mod tests {
         let mut done = |seq, result: std::io::Result<ping_core::Outcome>| {
             stats.record(&result);
             let result = read(&ProbeResult::from(&result));
-            tx.send(Message::Done(seq, result, stats.clone())).unwrap();
+            tx.send(Message::Done(0, seq, result, stats.clone()))
+                .unwrap();
         };
         for seq in 1..=3 {
-            tx.send(Message::Sent(seq, Instant::now(), SystemTime::now()))
+            tx.send(Message::Sent(0, seq, Instant::now(), SystemTime::now()))
                 .unwrap();
         }
         // Results can come in out of order.
@@ -692,7 +1156,7 @@ mod tests {
         assert_eq!(session.update(), 3);
         assert_eq!(session.losing_streak(), 1);
         stats.record_late(Duration::from_millis(1200));
-        tx.send(Message::Late(1, 1200.0, stats)).unwrap();
+        tx.send(Message::Late(0, 1, 1200.0, stats)).unwrap();
         assert_eq!(session.update(), 0);
 
         let text = session.as_text();
@@ -745,6 +1209,69 @@ mod tests {
     }
 
     #[test]
+    fn a_host_is_shown_rather_than_a_router() {
+        let path = temp("several");
+        let address = "127.0.0.1".parse().unwrap();
+        let file = LogFile::create(&path).unwrap();
+        let targets = [Target::hop(3, address), Target::new("a.example", address)];
+        for (target, count) in targets.iter().zip([5, 2]) {
+            let (_, start) = Recorder::start(target, &Config::default());
+            let time = start.time();
+            let result = ProbeResult::Lost { certain: true };
+            let probe = |seq| {
+                let result = result.clone();
+                Entry::Probe(ping_core::Probe { seq, time, result })
+            };
+            let entries: Vec<_> = [start].into_iter().chain((1..=count).map(probe)).collect();
+            file.write(target, &entries);
+        }
+        file.close().unwrap();
+        let session = Session::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        let session = session.unwrap();
+        assert_eq!((&*session.host, session.samples.len()), ("a.example", 2));
+        let lanes = session.lanes().into_iter();
+        let lanes: Vec<_> = lanes.map(|i| session.tracks[i].label()).collect();
+        assert_eq!(lanes, ["Hop 3", "a.example"]);
+    }
+
+    #[test]
+    fn outages_are_explained() {
+        let hop = Target::hop(2, "10.0.0.1".parse().unwrap());
+        let hosts = ["1.1.1.1", "8.8.8.8"].map(|ip| Target::new(ip, ip.parse().unwrap()));
+        let [a, b] = hosts;
+        let ok = Some(1.0);
+        let mut session = Session::recorded_all(&[
+            (a, vec![ok, None, None, ok, ok, ok, ok, None, None]),
+            (b, vec![ok, None, None, ok, None, None, ok, None, None]),
+            (hop, vec![ok; 9]),
+        ]);
+        assert_eq!(session.recent_outage(), Some((7.0, 8.0)));
+        session.update();
+        let faults: Vec<_> = session
+            .faults()
+            .map(|(a, b, f)| (a.round(), f.text(b - a)))
+            .collect();
+        assert_eq!(
+            faults,
+            [
+                (1.0, "Outage of 2.0 s beyond hop 2".to_owned()),
+                (4.0, "Only 8.8.8.8 was out, for 2.0 s".to_owned()),
+                (7.0, "Outage of 1.0 s beyond hop 2".to_owned()),
+            ]
+        );
+        // The search is behind, but the lanes already show how long it lasted.
+        for track in [0, 1] {
+            session.show_track(track);
+            session.record(9.0, None);
+            session.record(10.0, ok);
+        }
+        let text = session.faults().last().map(|(a, b, f)| f.text(b - a));
+        assert_eq!(text.unwrap(), "Outage of 3.0 s beyond hop 2");
+        assert_eq!(session.recent_outage(), Some((7.0, 10.0)));
+    }
+
+    #[test]
     fn saving_where_it_is_not_possible_is_reported() {
         let session = Session::recorded("example.com", &[Some(1.0)]);
         lock(&session.archive).save(std::env::temp_dir());
@@ -766,8 +1293,8 @@ mod tests {
             (3, at + 2 * second, time + 3600 * second),
             (4, at + 3 * second, time + 3601 * second),
         ] {
-            tx.send(Message::Sent(seq, at, time)).unwrap();
-            tx.send(Message::Done(seq, Ok(1.0), Stats::default()))
+            tx.send(Message::Sent(0, seq, at, time)).unwrap();
+            tx.send(Message::Done(0, seq, Ok(1.0), Stats::default()))
                 .unwrap();
         }
         session.update();

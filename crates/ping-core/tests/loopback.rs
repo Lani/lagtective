@@ -3,7 +3,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ping_core::{Config, Event, Family, MAX_PAYLOAD, Outcome, resolve, run};
+use ping_core::{
+    Config, Event, Family, MAX_PAYLOAD, Outcome, Step, find_path, resolve, run, run_many,
+};
 
 fn assert_replies(host: &str, payload_size: usize) {
     let target = resolve(host, Family::Any).unwrap();
@@ -94,4 +96,37 @@ fn stops_when_asked() {
 #[test]
 fn resolve_rejects_wrong_family() {
     assert!(resolve("127.0.0.1", Family::V6).is_err());
+}
+
+#[test]
+fn several_targets_at_once() {
+    let targets = ["127.0.0.1", "::1"].map(|h| resolve(h, Family::Any).unwrap());
+    let config = Config {
+        count: Some(3),
+        interval: Duration::from_millis(10),
+        ..Config::default()
+    };
+    let mut received = [0, 0];
+    run_many(
+        &targets,
+        &config,
+        &AtomicBool::new(false),
+        |i, step| match step {
+            Step::Event(Event::Done { result, .. }) => {
+                let Ok(Outcome::Reply { from, .. }) = result else {
+                    panic!("{result:?}")
+                };
+                assert_eq!(*from, targets[i].ip());
+            }
+            Step::Ended(stats) => received[i] = stats.unwrap().received,
+            Step::Event(_) => {}
+        },
+    );
+    assert_eq!(received, [3, 3]);
+}
+
+#[test]
+fn there_are_no_routers_on_the_way_to_this_computer() {
+    let target = resolve("127.0.0.1", Family::V4).unwrap();
+    assert!(find_path(target, &AtomicBool::new(false)).is_empty());
 }
