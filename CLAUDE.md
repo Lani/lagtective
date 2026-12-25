@@ -3,6 +3,10 @@
 Proof of concept cross-platform ping tool (Rust). See @README.md for layout,
 usage and how to test.
 
+Before planning or adding a feature, read [PRD.md](PRD.md): requirements and their
+status, what was left out, past decisions with reasons, and known limits. Update
+it in the same change when any of that changes.
+
 ## Verifying changes
 
 Test on both Linux and Windows: each has its own backend (`linux.rs`,

@@ -15,6 +15,9 @@ requests itself, without admin or root rights and without running the system
 - `crates/ping-cli`: the command-line tool, `ping-tool`
 - `crates/ping-gui`: the desktop app, `ping-gui`
 
+New to the project? [PRD.md](PRD.md) covers what it is for, what is done, why it
+was built this way and what is still open.
+
 ## Desktop app
 
 ```
