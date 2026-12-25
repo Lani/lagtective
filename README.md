@@ -33,7 +33,9 @@ build is noticeably less smooth.
   (fast) to orange (slow).
 - Grey bands with a dash are pings that this computer could not send. They do not
   count as lost.
-- "Save" writes the log to a file, and keeps adding to it while pinging.
+- The save icon above the log writes it to a file, and keeps adding to it while
+  pinging. The icon next to it copies the log as text.
+- Scrolled back in the log, the arrow button returns to the newest ping.
 - "Open log", Ctrl+O or dropping a file on the window shows a saved log.
 - Enter starts, Esc stops, Ctrl+L goes to the host field.
 - The theme follows the system unless you pick one, and so does reduced motion.

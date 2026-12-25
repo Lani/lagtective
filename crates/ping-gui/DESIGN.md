@@ -111,13 +111,25 @@ the user has asked the system for reduced motion.
 
 Reuse these from [src/widgets.rs](src/widgets.rs) before making a new one:
 
-- `TextButton`: every secondary action, and suggestions.
+- `TextButton`: every secondary action with a label, and suggestions.
+- `IconButton`: actions whose icon is enough, such as copy and save. Always with
+  a tooltip. In a panel header it shows a surface only when pointed at;
+  `floating` gives it one, for "Back to newest", which is there whenever the log
+  is not at the top, whatever moved it.
 - `Segmented`: a choice between two to four options, as text or icons.
 - `RunButton`: Start and Stop. The only filled `ink` button; one per screen.
 - `RollingText`: the large latency. Too lively for small text.
 
-Icons are drawn with 1.5 pt strokes in a box of about 15 pt. An icon without a
-visible label needs a tooltip.
+All icons live in [src/icons.rs](src/icons.rs). They are drawn with 1.5 pt
+lines in a box of about 15 pt, with round ends and rounded corners: radius 2 for
+boxes, about 3 for pages and trays. Draw lines through its helpers, as egui's
+own have flat ends and sharp corners. An icon without a visible label needs a
+tooltip.
+
+An icon may move to say that something happened, never on a loop. The save icon
+is an arrow into a tray, then a page that gets one new line for each write to
+the file, so it rests when nothing is written. It gets a tick when the file is
+complete. The copy icon turns into a tick for a moment.
 
 **A new control must:**
 
@@ -127,8 +139,7 @@ visible label needs a tooltip.
 3. Use `Touch` for hover and press.
 4. Call `focus_ring`, and work with Tab, Space and Enter.
 5. Set `widget_info` with a role and a label, for screen readers and tests.
-6. Keep its size when its label changes ("Copy" and "Copied"; "Save", "Saving"
-   and "Saved").
+6. Keep its size when its label changes ("Copy" and "Copied").
 
 ## Dialogs and messages
 
@@ -137,7 +148,7 @@ other dialogs yet. These rules are for the first one, and have not been tried in
 practice.
 
 - First try without: report problems next to their cause, confirm in place (the
-  button says "Copied"), and offer undo instead of asking "Are you sure?".
+  copy icon becomes a tick), and offer undo instead of asking "Are you sure?".
 - Use a dialog only when the user must decide something before going on, or to
   gather settings that do not fit in the window.
 - Build on `egui::Modal`, which blocks what is behind it and handles Esc. Give

@@ -895,6 +895,88 @@ mod tests {
         shot(&mut harness, "log-problem");
     }
 
+    fn scroll(harness: &mut Harness<'static, App>, points: f32) {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, points),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(60);
+    }
+
+    #[test]
+    fn a_scrolled_log_offers_the_way_back() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 200);
+        assert!(harness.query_by_label("Back to newest").is_none());
+        harness.hover_at(pos2(950.0, 400.0));
+        scroll(&mut harness, -2000.0);
+        shot(&mut harness, "log-scrolled");
+        harness.get_by_label("Back to newest").click();
+        harness.run_steps(90);
+        assert!(harness.query_by_label("Back to newest").is_none());
+        let session = harness.state().session.as_ref().unwrap();
+        let newest = session.time_of(session.samples.last().unwrap());
+        harness.get_by_label_contains(&newest);
+    }
+
+    #[test]
+    fn moving_the_log_from_the_graph_offers_the_way_back() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 2000);
+        let offered = |h: &Harness<'static, App>| h.query_by_label("Back to newest").is_some();
+        let away = pos2(500.0, 130.0);
+        // Pointing at an older ping scrolls the log to it.
+        harness.hover_at(pos2(150.0, 500.0));
+        harness.run_steps(60);
+        assert!(offered(&harness));
+        harness.hover_at(away);
+        harness.run_steps(90);
+        assert!(!offered(&harness));
+        // So does zooming, and then pointing somewhere.
+        harness.hover_at(pos2(150.0, 500.0));
+        scroll(&mut harness, -300.0);
+        assert!(offered(&harness));
+        // And panning, once the pointer rests on an older ping.
+        harness.drag_at(pos2(300.0, 500.0));
+        harness.run_steps(2);
+        for i in 0..20 {
+            harness.hover_at(pos2(300.0 + 20.0 * i as f32, 500.0));
+            harness.run_steps(1);
+        }
+        harness.drop_at(pos2(680.0, 500.0));
+        harness.hover_at(pos2(600.0, 500.0));
+        harness.run_steps(90);
+        assert!(offered(&harness));
+    }
+
+    #[test]
+    fn the_save_button_tells_what_is_on_disk() {
+        let path = std::env::temp_dir().join(format!("ping-gui-{}-icon.csv", std::process::id()));
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 40);
+        harness.hover_at(pos2(1056.0, 122.0));
+        harness.run_steps(60);
+        shot(&mut harness, "save-hint");
+        let session = harness.state().session.as_ref().unwrap();
+        session.save_to(path.clone());
+        harness.run_steps(60);
+        harness.get_by_label("Saving");
+        harness.state().session.as_ref().unwrap().write_more();
+        for frame in 0..5 {
+            harness.run_steps(if frame == 0 { 1 } else { 5 });
+            shot(&mut harness, &format!("writing-{frame}"));
+        }
+        harness.key_press(Key::Escape);
+        harness.run_steps(90);
+        harness.get_by_label("Saved");
+        shot(&mut harness, "saved");
+        harness.get_by_label("Copy").click();
+        harness.run_steps(30);
+        harness.get_by_label("Copied");
+        shot(&mut harness, "copied");
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn graph_and_log_point_at_the_same_ping() {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 200);

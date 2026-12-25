@@ -1,5 +1,6 @@
 //! The list of pings, newest first.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -8,10 +9,11 @@ use eframe::egui::{
 };
 
 use crate::graph::draw_mark;
+use crate::icons::{self, SaveIcon, SaveState};
 use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
 use crate::session::{Phase, Session, format_ms};
 use crate::theme::{self, Palette};
-use crate::widgets::TextButton;
+use crate::widgets::IconButton;
 
 const ROW: f32 = 32.0;
 const HEADER: f32 = 56.0;
@@ -24,9 +26,17 @@ pub struct Log {
     offset: f32,
     /// While the pointer is on the graph the log follows it.
     follow: Option<Follow>,
-    copy: TextButton,
+    copy: IconButton,
     copied: Option<Instant>,
-    save: TextButton,
+    tick: Spring,
+    save: IconButton,
+    save_icon: SaveIcon,
+    /// The last that was heard about the file.
+    saved: (Option<PathBuf>, u64),
+    top: IconButton,
+    top_shown: Spring,
+    /// On the way back to the newest ping.
+    glide: Option<Spring>,
 }
 
 struct Follow {
@@ -41,9 +51,15 @@ impl Default for Log {
             shift: Spring::new(0.0),
             offset: 0.0,
             follow: None,
-            copy: TextButton::default(),
+            copy: IconButton::default(),
             copied: None,
-            save: TextButton::default(),
+            tick: Spring::new(0.0),
+            save: IconButton::default(),
+            save_icon: SaveIcon::default(),
+            saved: (None, 0),
+            top: IconButton::default(),
+            top_shown: Spring::new(0.0),
+            glide: None,
         }
     }
 }
@@ -90,7 +106,9 @@ impl Log {
         let mut forced = None;
         if arrived > 0 {
             let added = arrived as f32 * ROW;
-            if let Some(follow) = &mut self.follow {
+            if let Some(glide) = &mut self.glide {
+                glide.pos += f64::from(added);
+            } else if let Some(follow) = &mut self.follow {
                 if follow.home > 1.0 {
                     follow.home += added;
                 }
@@ -104,13 +122,22 @@ impl Log {
         let shift = self.shift.toward(0.0, motion, 0.3);
 
         let using_list = ui.rect_contains_pointer(list);
+        // Scrolling or pressing takes over from the way back to the top.
+        if using_list && ui.input(|i| i.smooth_scroll_delta().y != 0.0 || i.pointer.any_pressed()) {
+            self.glide = None;
+        }
         if using_list {
             self.follow = None;
         } else if let Some(sample) = highlight.filter(|i| *i < count) {
             let offset = f64::from(self.offset);
+            let home = if self.glide.take().is_some() {
+                0.0
+            } else {
+                self.offset
+            };
             let follow = self.follow.get_or_insert(Follow {
                 offset: Spring::new(offset),
-                home: self.offset,
+                home,
             });
             let middle = row_of(sample) - (list.height() - ROW) / 2.0;
             follow.offset.target = f64::from(middle.clamp(0.0, max_offset));
@@ -123,6 +150,29 @@ impl Log {
                 self.follow = None;
             }
         }
+        if let Some(glide) = &mut self.glide {
+            forced = Some(glide.step(motion, SNAPPY));
+            if glide.pos == glide.target {
+                self.glide = None;
+            }
+        }
+
+        // Offer the way back whenever the list is not at the top, whatever
+        // moved it. On the way there it is as good as there.
+        let at = match self.glide {
+            Some(_) => 0.0,
+            None => forced.unwrap_or(self.offset),
+        };
+        let away = f64::from(u8::from(at > ROW / 2.0));
+        let top_shown = self.top_shown.toward(away, motion, SNAPPY);
+        let top_button = Rect::from_center_size(
+            pos2(
+                list.center().x,
+                list.bottom() - 24.0 + (1.0 - top_shown) * 10.0,
+            ),
+            vec2(IconButton::SIZE + 4.0, IconButton::SIZE + 4.0),
+        );
+        let on_button = top_shown > 0.01 && ui.rect_contains_pointer(top_button);
 
         let slowest = session
             .stats
@@ -145,10 +195,11 @@ impl Log {
                 let row_rect =
                     Rect::from_min_size(pos2(list.left() + 8.0, y), vec2(list.width() - 16.0, ROW));
                 let response = ui.interact(row_rect, ui.scope_id().with(index), Sense::hover());
-                if response.hovered() {
+                let pointed = response.hovered() && !on_button;
+                if pointed {
                     hovered = Some(index);
                 }
-                let lit = response.hovered() || highlight == Some(index);
+                let lit = pointed || highlight == Some(index);
                 // Rows appear from below the header rather than popping up.
                 let opacity = smoothstep(list.top() - ROW * 0.8, list.top(), y);
                 draw_row(
@@ -157,6 +208,32 @@ impl Log {
             }
         });
         self.offset = output.state.clamped_offset().y;
+
+        if top_shown > 0.01 {
+            let label = "Back to newest";
+            if self
+                .top
+                .show(
+                    ui,
+                    top_button,
+                    label,
+                    true,
+                    top_shown,
+                    palette,
+                    motion,
+                    icons::top,
+                )
+                .on_hover_text(label)
+                .clicked()
+            {
+                self.follow = None;
+                // From far down, only glide the last stretch.
+                let mut glide = Spring::new(f64::from(self.offset.min(3.0 * list.height())));
+                glide.target = 0.0;
+                self.glide = Some(glide);
+                ui.request_repaint();
+            }
+        }
 
         if count == 0 {
             ui.painter().text(
@@ -178,6 +255,9 @@ impl Log {
         palette: &Palette,
         motion: &Motion,
     ) {
+        if let Some(saved) = session.saved() {
+            self.saved = saved;
+        }
         let middle = rect.top() + 30.0;
         ui.painter().text(
             pos2(rect.left() + 20.0, middle),
@@ -197,13 +277,30 @@ impl Log {
             !left.is_zero()
         });
         let label = if copied { "Copied" } else { "Copy" };
-        // Same width for both labels, so the button stays put.
-        let size = vec2(TextButton::width(ui, "Copied"), 30.0);
-        let button = Rect::from_center_size(pos2(rect.right() - 14.0 - size.x / 2.0, middle), size);
+        let hint = if copied {
+            "Copied"
+        } else {
+            "Copy the whole log as text"
+        };
+        let tick = self
+            .tick
+            .toward(f64::from(u8::from(copied)), motion, SNAPPY);
+        let size = vec2(IconButton::SIZE, IconButton::SIZE);
+        let right = rect.right() - 14.0 - size.x / 2.0;
+        let button = Rect::from_center_size(pos2(right, middle), size);
         let response = self
             .copy
-            .show(ui, button, "copy", label, 1.0, palette, motion)
-            .on_hover_text("Copy the whole log as text");
+            .show(
+                ui,
+                button,
+                label,
+                false,
+                1.0,
+                palette,
+                motion,
+                |painter, c, color| icons::copy(painter, c, color, tick),
+            )
+            .on_hover_text(hint);
         if response.clicked() {
             ui.copy_text(session.as_text());
             self.copied = Some(Instant::now());
@@ -214,24 +311,44 @@ impl Log {
         if matches!(session.phase, Phase::Opened(_)) {
             return;
         }
-        let path = session.saved_to();
-        let (label, hint) = match &path {
-            Some(path) if session.is_active() => {
-                let path = path.display();
-                ("Saving", format!("Every ping is added to {path}"))
-            }
-            Some(path) => ("Saved", format!("Saved to {}", path.display())),
+        let (path, written) = &self.saved;
+        let (state, label, hint) = match path {
+            Some(path) if session.is_active() => (
+                SaveState::Saving,
+                "Saving",
+                format!("Every ping is added to {}", path.display()),
+            ),
+            Some(path) => (
+                SaveState::Saved,
+                "Saved",
+                format!("Saved to {}", path.display()),
+            ),
             None if session.is_active() => (
+                SaveState::Unsaved,
                 "Save",
                 "Save the log to a file, and keep adding to it while pinging".to_owned(),
             ),
-            None => ("Save", "Save the log to a file".to_owned()),
+            None => (
+                SaveState::Unsaved,
+                "Save",
+                "Save the log to a file".to_owned(),
+            ),
         };
-        let size = vec2(TextButton::width(ui, "Saving"), 30.0);
-        let button = Rect::from_min_size(button.min - vec2(size.x + 8.0, 0.0), size);
+        let progress = self.save_icon.step(state, *written, motion);
+        let button = button.translate(vec2(-size.x - 4.0, 0.0));
+        let icon = &self.save_icon;
         if self
             .save
-            .show(ui, button, "save", label, 1.0, palette, motion)
+            .show(
+                ui,
+                button,
+                label,
+                false,
+                1.0,
+                palette,
+                motion,
+                |painter, c, color| icon.draw(painter, c, color, state, progress),
+            )
             .on_hover_text(hint)
             .clicked()
         {

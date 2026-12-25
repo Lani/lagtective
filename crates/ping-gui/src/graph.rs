@@ -5,6 +5,7 @@ use eframe::egui::{
     Ui, WidgetInfo, epaint::PathStroke, pos2, vec2,
 };
 
+use crate::icons;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
 use crate::session::{Phase, Sample, Session, format_ms};
 use crate::theme::{self, Palette};
@@ -617,10 +618,10 @@ fn draw_losses(
 pub fn draw_mark(painter: &Painter, center: Pos2, radius: f32, lost: bool, stroke: Stroke) {
     let (c, r) = (center, radius);
     if lost {
-        painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
-        painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+        icons::path(painter, &[c + vec2(-r, -r), c + vec2(r, r)], stroke);
+        icons::path(painter, &[c + vec2(-r, r), c + vec2(r, -r)], stroke);
     } else {
-        painter.line_segment([c + vec2(-r, 0.0), c + vec2(r, 0.0)], stroke);
+        icons::path(painter, &[c + vec2(-r, 0.0), c + vec2(r, 0.0)], stroke);
     }
 }
 

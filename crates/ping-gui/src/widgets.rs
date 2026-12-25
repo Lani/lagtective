@@ -2,10 +2,11 @@
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, epaint::PathShape, pos2, vec2,
+    StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 
-use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
+use crate::icons;
+use crate::motion::{Motion, SMOOTH, SNAPPY, Spring};
 use crate::theme::{self, Palette};
 
 /// Fully rounded ends for a shape of this height.
@@ -111,6 +112,71 @@ impl TextButton {
     }
 }
 
+/// A round button that shows only an icon. It says what it does in a tooltip,
+/// and to screen readers.
+#[derive(Default)]
+pub struct IconButton {
+    touch: Touch,
+}
+
+impl IconButton {
+    pub const SIZE: f32 = 32.0;
+
+    /// `floating` gives it a surface of its own, to stand out from what it
+    /// lies on. Otherwise it only shows one when pointed at.
+    #[expect(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        label: &str,
+        floating: bool,
+        opacity: f32,
+        palette: &Palette,
+        motion: &Motion,
+        icon: impl FnOnce(&Painter, Pos2, Color32),
+    ) -> Response {
+        let id = ui
+            .scope_id()
+            .with(if floating { "floating" } else { "icon" });
+        let id = id.with((rect.center().x as i32, floating));
+        let response = ui
+            .interact(rect, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        let (hover, press) = self.touch.step(&response, motion);
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(opacity);
+        let body = rect.shrink(press * 1.5);
+        let radius = pill(rect.height());
+        if floating {
+            let shadow = egui::Shadow {
+                offset: [0, 4],
+                blur: 16,
+                spread: 0,
+                color: palette.shadow,
+            };
+            painter.add(shadow.as_shape(body, radius));
+            let fill = palette
+                .raised
+                .lerp_to_gamma(palette.muted, 0.1 * hover + 0.08 * press);
+            let border = Stroke::new(1.0, palette.hairline);
+            painter.rect(body, radius, fill, border, StrokeKind::Inside);
+        } else {
+            let fill = palette
+                .tonal
+                .lerp_to_gamma(palette.muted, 0.1 * press)
+                .gamma_multiply(hover);
+            painter.rect_filled(body, radius, fill);
+        }
+        let color = palette.muted.lerp_to_gamma(palette.ink, hover);
+        let color = if floating { palette.ink } else { color };
+        icon(&painter, rect.center(), color);
+        focus_ring(ui, &response, palette);
+        response
+    }
+}
+
 /// Start and Stop in one button whose icon morphs between the two.
 pub struct RunButton {
     touch: Touch,
@@ -156,21 +222,12 @@ impl RunButton {
         let painter = ui.painter();
         painter.rect_filled(rect.shrink(press * 1.5), pill(rect.height()), fill);
 
-        // A triangle is a square with its two right corners pulled together.
-        let c = pos2(rect.left() + 27.0, rect.center().y);
-        let half = lerp(6.0, 5.0, t);
-        let right = c.x + lerp(6.5, 5.0, t);
-        let left = c.x - lerp(4.0, 5.0, t);
-        painter.add(PathShape::convex_polygon(
-            vec![
-                pos2(left, c.y - half),
-                pos2(right, c.y - half * t),
-                pos2(right, c.y + half * t),
-                pos2(left, c.y + half),
-            ],
+        icons::run(
+            painter,
+            pos2(rect.left() + 27.0, rect.center().y),
             content,
-            Stroke::new(1.5, content),
-        ));
+            t,
+        );
         painter.text(
             pos2(rect.left() + 43.0, rect.center().y),
             Align2::LEFT_CENTER,
@@ -280,7 +337,12 @@ impl Segmented {
                     label
                 }
                 Segment::Icon(icon, label) => {
-                    draw_icon(painter, *icon, rect.center(), color);
+                    let draw = match icon {
+                        Icon::System => icons::system,
+                        Icon::Light => icons::light,
+                        Icon::Dark => icons::dark,
+                    };
+                    draw(painter, rect.center(), color);
                     response = response.on_hover_text(*label);
                     label
                 }
@@ -294,43 +356,6 @@ impl Segmented {
             }
         }
         clicked
-    }
-}
-
-fn draw_icon(painter: &Painter, icon: Icon, c: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.5, color);
-    match icon {
-        Icon::System => {
-            let screen = Rect::from_center_size(c - vec2(0.0, 1.5), vec2(14.0, 9.5));
-            painter.rect_stroke(screen, 2.0, stroke, StrokeKind::Middle);
-            painter.hline(c.x - 3.5..=c.x + 3.5, c.y + 6.5, stroke);
-        }
-        Icon::Light => {
-            painter.circle_stroke(c, 3.25, stroke);
-            for i in 0..8 {
-                let direction = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
-                painter.line_segment([c + direction * 5.75, c + direction * 7.5], stroke);
-            }
-        }
-        Icon::Dark => {
-            // Two circles overlap; the moon is what the second leaves of the
-            // first. The angles are where they cross.
-            let arc = |center: Pos2, radius: f32, from: f32, to: f32| {
-                let points = (0..=24).map(|i| {
-                    let angle = lerp(from, to, i as f32 / 24.0).to_radians();
-                    center + egui::Vec2::angled(angle) * radius
-                });
-                painter.line(points.collect(), stroke);
-            };
-            let c = c + vec2(-0.5, 0.5);
-            arc(c, 6.5, 4.3, 265.7);
-            arc(c + vec2(3.6, -3.6), 5.0, 54.8, 215.2);
-            // Round off the two tips.
-            for angle in [4.3f32, 265.7] {
-                let tip = c + egui::Vec2::angled(angle.to_radians()) * 6.5;
-                painter.circle_filled(tip, 0.75, color);
-            }
-        }
     }
 }
 

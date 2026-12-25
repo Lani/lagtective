@@ -55,6 +55,8 @@ easy to understand, and never make the user wait for an animation.
 | Live latency graph that can be panned and zoomed (15 seconds to 24 hours) | Done |
 | Log of every ping, newest first, that can be copied as text | Done |
 | Pointing at a ping in the graph shows it in the log, and the reverse | Done |
+| One button back to the newest ping after scrolling in the log | Done |
+| Copy and save are icons with tooltips; the save icon shows each write | Done |
 | Current latency, average, fastest, slowest and share lost | Done |
 | Light and dark theme that follows the system, with a manual choice | Done |
 | Fast, physics-based motion that respects the reduced motion setting | Done |

@@ -112,12 +112,17 @@ struct Archive {
     path: Option<PathBuf>,
     problem: Option<String>,
     ended: bool,
+    /// How many times something was written to the file.
+    written: u64,
 }
 
 impl Archive {
     fn add(&mut self, entries: Vec<Entry>) {
         if let Some(file) = &mut self.file {
-            file.write(&entries);
+            if !entries.is_empty() {
+                file.write(&entries);
+                self.written += 1;
+            }
             if let Some(problem) = file.problem() {
                 self.fail(problem);
             }
@@ -132,6 +137,7 @@ impl Archive {
             Err(e) => return self.fail(e.to_string()),
         };
         file.write(&self.entries);
+        self.written += 1;
         self.path = Some(path);
         self.problem = None;
         if !self.ended {
@@ -251,10 +257,23 @@ impl Session {
         });
     }
 
-    /// The file that holds the log, if it is saved. `None` for a moment while
-    /// the background thread is at it.
-    pub fn saved_to(&self) -> Option<PathBuf> {
-        self.archive.try_lock().ok()?.path.clone()
+    /// The file that holds the log, if it is saved, and how many times it was
+    /// written to. `None` for a moment while the background thread is at it.
+    pub fn saved(&self) -> Option<(Option<PathBuf>, u64)> {
+        let archive = self.archive.try_lock().ok()?;
+        Some((archive.path.clone(), archive.written))
+    }
+
+    #[cfg(test)]
+    pub fn save_to(&self, path: PathBuf) {
+        lock(&self.archive).save(path);
+    }
+
+    /// Write one more line to the file, as a finished ping does.
+    #[cfg(test)]
+    pub fn write_more(&self) {
+        let time = self.started.timestamp();
+        lock(&self.archive).add(vec![Entry::Skipped { time, probes: 1 }]);
     }
 
     /// Why saving failed. Reported once.
@@ -702,13 +721,13 @@ mod tests {
         while session.samples.len() < 2 && Instant::now() < deadline {
             session.update();
             // Saved halfway: the file gets what came before and after.
-            if session.samples.len() == 1 && session.saved_to().is_none() {
+            if session.samples.len() == 1 && lock(&session.archive).path.is_none() {
                 lock(&session.archive).save(path.clone());
             }
             thread::sleep(Duration::from_millis(5));
         }
         session.close();
-        assert_eq!(session.saved_to().as_ref(), Some(&path));
+        assert_eq!(lock(&session.archive).path.as_ref(), Some(&path));
         assert!(session.save_problem().is_none());
 
         let opened = Session::open(&path);
@@ -730,7 +749,7 @@ mod tests {
         let session = Session::recorded("example.com", &[Some(1.0)]);
         lock(&session.archive).save(std::env::temp_dir());
         assert!(session.save_problem().is_some());
-        assert!(session.saved_to().is_none());
+        assert!(lock(&session.archive).path.is_none());
     }
 
     #[test]

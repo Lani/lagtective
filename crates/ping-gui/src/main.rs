@@ -3,6 +3,7 @@
 
 mod app;
 mod graph;
+mod icons;
 mod log;
 mod motion;
 mod session;
