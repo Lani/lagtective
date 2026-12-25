@@ -36,7 +36,7 @@ build is noticeably less smooth.
 - The save icon above the log writes it to a file, and keeps adding to it while
   pinging. The icon next to it copies the log as text.
 - Scrolled back in the log, the arrow button returns to the newest ping.
-- "Open log", Ctrl+O or dropping a file on the window shows a saved log.
+- The folder button, Ctrl+O or dropping a file on the window shows a saved log.
 - Enter starts, Esc stops, Ctrl+L goes to the host field.
 - The theme follows the system unless you pick one, and so does reduced motion.
 

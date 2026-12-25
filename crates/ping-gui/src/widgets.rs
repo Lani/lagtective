@@ -112,6 +112,17 @@ impl TextButton {
     }
 }
 
+/// What an [`IconButton`] lies on.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Surface {
+    /// Only shown when pointed at, for panel headers.
+    Hover,
+    /// Always filled, to match the controls next to it.
+    Tonal,
+    /// Raised with a shadow, to stand out from what it covers.
+    Floating,
+}
+
 /// A round button that shows only an icon. It says what it does in a tooltip,
 /// and to screen readers.
 #[derive(Default)]
@@ -122,24 +133,20 @@ pub struct IconButton {
 impl IconButton {
     pub const SIZE: f32 = 32.0;
 
-    /// `floating` gives it a surface of its own, to stand out from what it
-    /// lies on. Otherwise it only shows one when pointed at.
     #[expect(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &Ui,
         rect: Rect,
         label: &str,
-        floating: bool,
+        surface: Surface,
         opacity: f32,
         palette: &Palette,
         motion: &Motion,
         icon: impl FnOnce(&Painter, Pos2, Color32),
     ) -> Response {
-        let id = ui
-            .scope_id()
-            .with(if floating { "floating" } else { "icon" });
-        let id = id.with((rect.center().x as i32, floating));
+        // By place, as the label of a button can change.
+        let id = ui.scope_id().with(("icon", rect.center().x as i32));
         let response = ui
             .interact(rect, id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -149,7 +156,7 @@ impl IconButton {
         painter.multiply_opacity(opacity);
         let body = rect.shrink(press * 1.5);
         let radius = pill(rect.height());
-        if floating {
+        if surface == Surface::Floating {
             let shadow = egui::Shadow {
                 offset: [0, 4],
                 blur: 16,
@@ -162,6 +169,11 @@ impl IconButton {
                 .lerp_to_gamma(palette.muted, 0.1 * hover + 0.08 * press);
             let border = Stroke::new(1.0, palette.hairline);
             painter.rect(body, radius, fill, border, StrokeKind::Inside);
+        } else if surface == Surface::Tonal {
+            let fill = palette
+                .tonal
+                .lerp_to_gamma(palette.muted, 0.12 * hover + 0.1 * press);
+            painter.rect_filled(body, radius, fill);
         } else {
             let fill = palette
                 .tonal
@@ -169,8 +181,10 @@ impl IconButton {
                 .gamma_multiply(hover);
             painter.rect_filled(body, radius, fill);
         }
-        let color = palette.muted.lerp_to_gamma(palette.ink, hover);
-        let color = if floating { palette.ink } else { color };
+        let color = match surface {
+            Surface::Floating => palette.ink,
+            _ => palette.muted.lerp_to_gamma(palette.ink, hover),
+        };
         icon(&painter, rect.center(), color);
         focus_ring(ui, &response, palette);
         response

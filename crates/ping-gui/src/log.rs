@@ -13,7 +13,7 @@ use crate::icons::{self, SaveIcon, SaveState};
 use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
 use crate::session::{Phase, Session, format_ms};
 use crate::theme::{self, Palette};
-use crate::widgets::IconButton;
+use crate::widgets::{IconButton, Surface};
 
 const ROW: f32 = 32.0;
 const HEADER: f32 = 56.0;
@@ -217,7 +217,7 @@ impl Log {
                     ui,
                     top_button,
                     label,
-                    true,
+                    Surface::Floating,
                     top_shown,
                     palette,
                     motion,
@@ -294,7 +294,7 @@ impl Log {
                 ui,
                 button,
                 label,
-                false,
+                Surface::Hover,
                 1.0,
                 palette,
                 motion,
@@ -343,7 +343,7 @@ impl Log {
                 ui,
                 button,
                 label,
-                false,
+                Surface::Hover,
                 1.0,
                 palette,
                 motion,

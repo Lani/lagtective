@@ -80,8 +80,9 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
   blur 4 for thumbs; 4, 16–20 for tooltips and the field; 6, 28 for panels.
 - No cards around things that already stand apart. No decorative gradients; the
   shading below the graph line is data.
-- "Open log" sits left of the theme switch. Below 640 wide it is only on the start
-  screen; Ctrl+O and dropping a file work everywhere.
+- The folder button that opens a log sits left of the theme switch. Below 500
+  wide it is only on the start screen; Ctrl+O and dropping a file work
+  everywhere.
 - The smallest window is 420 × 660. Below 860 wide the log moves under the
   graph, and when the area next to it is below 640 the totals move under the
   large number.
@@ -112,9 +113,9 @@ the user has asked the system for reduced motion.
 Reuse these from [src/widgets.rs](src/widgets.rs) before making a new one:
 
 - `TextButton`: every secondary action with a label, and suggestions.
-- `IconButton`: actions whose icon is enough, such as copy and save. Always with
-  a tooltip. In a panel header it shows a surface only when pointed at;
-  `floating` gives it one, for "Back to newest", which is there whenever the log
+- `IconButton`: actions whose icon is enough, such as open, copy and save. Always
+  with a tooltip. Its `Surface` is `Hover` in a panel header, `Tonal` next to
+  other controls, and `Floating` for "Back to newest", which is there whenever the log
   is not at the top, whatever moved it.
 - `Segmented`: a choice between two to four options, as text or icons.
 - `RunButton`: Start and Stop. The only filled `ink` button; one per screen.

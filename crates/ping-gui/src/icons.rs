@@ -119,6 +119,20 @@ pub fn dark(painter: &Painter, c: Pos2, color: Color32) {
     arc(c + vec2(3.6, -3.6), 5.0, 54.8, 215.2);
 }
 
+/// Open a saved log: a folder.
+pub fn folder(painter: &Painter, c: Pos2, color: Color32) {
+    let outline = [
+        (-7.0, -6.0, CORNER),
+        (-2.0, -6.0, 1.0),
+        (0.25, -3.5, 1.0),
+        (7.0, -3.5, CORNER),
+        (7.0, 6.0, CORNER),
+        (-7.0, 6.0, CORNER),
+    ];
+    let points = rounded(c, &outline, true);
+    painter.add(Shape::closed_line(points, Stroke::new(WIDTH, color)));
+}
+
 /// Two sheets, which turn into a tick once copied.
 pub fn copy(painter: &Painter, c: Pos2, color: Color32, done: f32) {
     let sheets = (1.0 - done * 2.0).clamp(0.0, 1.0);

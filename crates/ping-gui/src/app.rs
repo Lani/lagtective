@@ -14,11 +14,14 @@ use mundy::{ColorScheme, Interest, Preferences, ReducedMotion, Subscription};
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
+use crate::icons;
 use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
 use crate::session::{Missing, Phase, Session, format_ms, parse_host};
 use crate::theme::{self, Palette};
-use crate::widgets::{Icon, RollingText, RunButton, Segment, Segmented, TextButton, pill};
+use crate::widgets::{
+    Icon, IconButton, RollingText, RunButton, Segment, Segmented, Surface, TextButton, pill,
+};
 
 const MARGIN: f32 = 20.0;
 const FOCUS_HOST: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
@@ -74,7 +77,7 @@ pub struct App {
     notice: Spring,
     run: RunButton,
     themes: Segmented,
-    open_log: TextButton,
+    open_log: IconButton,
     suggestions: Vec<TextButton>,
     latency: RollingText,
     last_shown: f32,
@@ -123,7 +126,7 @@ impl App {
             notice: Spring::new(0.0),
             run: RunButton::default(),
             themes: Segmented::default(),
-            open_log: TextButton::default(),
+            open_log: IconButton::default(),
             suggestions: Vec::new(),
             latency: RollingText::default(),
             last_shown: 0.0,
@@ -633,9 +636,9 @@ impl eframe::App for App {
             vec2(width, 52.0),
         );
         // In a narrow window the host field needs the room.
-        let open_width = TextButton::width(ui, "Open log");
-        let has_room = window.width() >= 640.0;
-        let left_of_themes = if has_room { open_width + 24.0 } else { 16.0 };
+        let open_size = themes.height();
+        let has_room = window.width() >= 500.0;
+        let left_of_themes = if has_room { open_size + 20.0 } else { 16.0 };
         let docked = Rect::from_min_max(
             window.min + vec2(MARGIN, MARGIN),
             pos2(
@@ -667,11 +670,20 @@ impl eframe::App for App {
         let shown = if has_room { 1.0 } else { 1.0 - open * 2.0 };
         if shown > 0.0 {
             let right = themes.left() - 8.0;
-            let rect = Rect::from_x_y_ranges(right - open_width..=right, themes.y_range());
+            let rect = Rect::from_x_y_ranges(right - open_size..=right, themes.y_range());
             if self
                 .open_log
-                .show(ui, rect, "open", "Open log", shown, &palette, &motion)
-                .on_hover_text("Look at a saved log (Ctrl+O)")
+                .show(
+                    ui,
+                    rect,
+                    "Open log",
+                    Surface::Tonal,
+                    shown,
+                    &palette,
+                    &motion,
+                    icons::folder,
+                )
+                .on_hover_text("Open a saved log (Ctrl+O)")
                 .clicked()
             {
                 self.read_log(&ctx, None);
