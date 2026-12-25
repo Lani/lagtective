@@ -34,13 +34,15 @@ colour has a light and a dark value, and the palette fades between them.
 | `thumb` | The movable part of a switch |
 | `hairline` | 1 pt borders and grid lines |
 | `ink` | Main text, the primary button's fill, focus |
-| `muted` | Labels, times, units, icons that are not selected |
+| `muted` | Labels, times, units, icons that are not selected, pings that were not sent |
 | `latency(ms)` | Any mark that stands for a latency |
 | `lost` | Lost pings, and errors the user has to know about |
 
 - Text on an `ink` fill is `raised`.
 - Hover and press shift a fill slightly towards `muted`. They never add a hue.
 - Never rely on colour alone: a loss also has a cross and the words "No reply".
+- Only the network can lose a ping. One that this computer could not send is
+  `muted`, with a dash and the words "Not sent".
 - Text contrast is at least 4.5:1 and marks at least 3:1. A test in `theme.rs`
   checks this; add new roles to it.
 - The one exception to rule 2 is selected text in a field, which is teal.

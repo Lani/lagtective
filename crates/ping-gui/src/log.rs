@@ -7,8 +7,9 @@ use eframe::egui::{
     pos2, vec2,
 };
 
+use crate::graph::draw_mark;
 use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
-use crate::session::{Session, format_ms};
+use crate::session::{Missing, Session, format_ms};
 use crate::theme::{self, Palette};
 use crate::widgets::TextButton;
 
@@ -225,7 +226,7 @@ fn draw_row(
     let time = session.clock(sample.sent).strftime("%H:%M:%S").to_string();
     let value = match &sample.result {
         Ok(ms) => format!("{} ms", format_ms(*ms)),
-        Err(reason) => reason.clone(),
+        Err(missing) => missing.label().to_owned(),
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{time}, {value}")));
 
@@ -242,9 +243,9 @@ fn draw_row(
         theme::text(13.0),
         palette.muted,
     );
-    let (font, color) = match sample.result {
+    let (font, color) = match &sample.result {
         Ok(_) => (theme::strong(14.0), palette.ink),
-        Err(_) => (theme::strong(13.0), palette.lost),
+        Err(missing) => (theme::strong(13.0), palette.missing(missing)),
     };
     let value_rect = painter.text(
         pos2(rect.right() - 12.0, middle),
@@ -253,8 +254,9 @@ fn draw_row(
         font,
         color,
     );
-    match sample.result {
+    match &sample.result {
         Ok(ms) => {
+            let ms = *ms;
             // A fixed column for the values keeps the bars comparable.
             let track = time_rect.right() + 16.0..=rect.right() - 12.0 - 66.0;
             let length = (track.end() - track.start()) * (ms / slowest).clamp(0.0, 1.0);
@@ -266,11 +268,10 @@ fn draw_row(
                 painter.rect_filled(bar, 2.0, palette.latency(ms));
             }
         }
-        Err(_) => {
-            let (c, r) = (pos2(value_rect.left() - 13.0, middle), 3.5);
-            let stroke = Stroke::new(2.0, palette.lost);
-            painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
-            painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+        Err(missing) => {
+            let center = pos2(value_rect.left() - 13.0, middle);
+            let lost = matches!(missing, Missing::Lost(_));
+            draw_mark(&painter, center, 3.5, lost, Stroke::new(2.0, color));
         }
     }
 }

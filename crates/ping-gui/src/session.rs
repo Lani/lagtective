@@ -1,5 +1,6 @@
 //! One run of pings against one host, driven by a background thread.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,9 +14,31 @@ use ping_core::{Config, Event, Family, Outcome, Stats};
 
 /// One finished probe. Times are seconds since the session started.
 pub struct Sample {
+    seq: u64,
     pub sent: f64,
     /// Latency in ms, or why there was none.
-    pub result: Result<f32, String>,
+    pub result: Result<f32, Missing>,
+    /// The reply came after the timeout.
+    late: bool,
+}
+
+/// Why a probe has no latency.
+#[derive(Clone, PartialEq)]
+pub enum Missing {
+    /// It got lost in the network.
+    Lost(String),
+    /// It never left this computer, which says nothing about the network.
+    NotSent(String),
+}
+
+impl Missing {
+    /// A few words, for next to a mark.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Lost(reason) => reason,
+            Self::NotSent(_) => "Not sent",
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -28,8 +51,9 @@ pub enum Phase {
 
 enum Message {
     Resolved(IpAddr),
-    Sent(Instant),
-    Done(Result<f32, String>, Stats),
+    Sent(u64, Instant),
+    Done(u64, Result<f32, Missing>, Stats),
+    Late(u64, f32, Stats),
     Failed(String),
 }
 
@@ -39,8 +63,8 @@ pub struct Session {
     pub phase: Phase,
     pub samples: Vec<Sample>,
     pub stats: Stats,
-    /// When the probe that is still waiting for its reply was sent.
-    pub in_flight: Option<f64>,
+    /// When the probes that have no result yet were sent, by number.
+    waiting: BTreeMap<u64, f64>,
     epoch: Instant,
     started: ZonedDateTime,
     messages: Option<Receiver<Message>>,
@@ -64,7 +88,7 @@ impl Session {
             phase: Phase::LookingUp,
             samples: Vec::new(),
             stats: Stats::default(),
-            in_flight: None,
+            waiting: BTreeMap::new(),
             epoch,
             started,
             messages: None,
@@ -82,14 +106,23 @@ impl Session {
                     self.address = Some(address);
                     self.phase = Phase::Running;
                 }
-                Message::Sent(at) => {
-                    self.in_flight = Some(at.saturating_duration_since(self.epoch).as_secs_f64());
+                Message::Sent(seq, at) => {
+                    let sent = at.saturating_duration_since(self.epoch).as_secs_f64();
+                    self.waiting.insert(seq, sent);
                 }
-                Message::Done(result, stats) => {
-                    if let Some(sent) = self.in_flight.take() {
-                        self.samples.push(Sample { sent, result });
+                Message::Done(seq, result, stats) => {
+                    if let Some(sent) = self.waiting.remove(&seq) {
+                        self.add(seq, sent, result);
                         self.stats = stats;
                     }
+                }
+                Message::Late(seq, ms, stats) => {
+                    let found = self.samples.binary_search_by_key(&seq, |s| s.seq);
+                    if let Ok(i) = found {
+                        self.samples[i].result = Ok(ms);
+                        self.samples[i].late = true;
+                    }
+                    self.stats = stats;
                 }
                 Message::Failed(reason) => {
                     self.end();
@@ -98,6 +131,24 @@ impl Session {
             }
         }
         self.samples.len() - before
+    }
+
+    /// Keeps the samples in the order they were sent, as a quick reply can
+    /// overtake a slow one.
+    fn add(&mut self, seq: u64, sent: f64, result: Result<f32, Missing>) {
+        let sample = Sample {
+            seq,
+            sent,
+            result,
+            late: false,
+        };
+        let place = self.samples.partition_point(|s| s.seq < seq);
+        self.samples.insert(place, sample);
+    }
+
+    /// When the newest probe that has no result yet was sent.
+    pub fn in_flight(&self) -> Option<f64> {
+        self.waiting.last_key_value().map(|(_, sent)| *sent)
     }
 
     /// Takes effect at once; the thread winds down by itself.
@@ -111,7 +162,7 @@ impl Session {
     fn end(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.messages = None;
-        self.in_flight = None;
+        self.waiting.clear();
     }
 
     pub fn is_active(&self) -> bool {
@@ -133,7 +184,8 @@ impl Session {
     /// Consecutive lost probes at the end.
     pub fn losing_streak(&self) -> usize {
         let lost = self.samples.iter().rev();
-        lost.take_while(|s| s.result.is_err()).count()
+        lost.take_while(|s| matches!(s.result, Err(Missing::Lost(_))))
+            .count()
     }
 
     /// The whole log as text, for the clipboard.
@@ -142,17 +194,29 @@ impl Session {
         if let Some(address) = self.address.filter(|a| a.to_string() != self.host) {
             text += &format!(" ({address})");
         }
-        text += &format!(
-            "\n{} sent, {} received, {:.1}% lost\n\n",
-            self.stats.sent,
-            self.stats.received,
-            self.stats.loss_percent()
-        );
+        let stats = &self.stats;
+        text += &format!("\n{} sent, {} received", stats.sent, stats.received);
+        if stats.late > 0 {
+            text += &format!(", {} late", stats.late);
+        }
+        if stats.sent > 0 {
+            text += &format!(", {:.1}% lost", stats.loss_percent());
+        }
+        text.push('\n');
+        if stats.not_sent > 0 {
+            text += &format!(
+                "{} not sent because of a problem on this computer, not counted as lost\n",
+                stats.not_sent
+            );
+        }
+        text.push('\n');
         for sample in &self.samples {
             let time = self.clock(sample.sent).strftime("%Y-%m-%d %H:%M:%S");
             let result = match &sample.result {
+                Ok(ms) if sample.late => format!("{ms:.3} ms, late"),
                 Ok(ms) => format!("{ms:.3} ms"),
-                Err(reason) => reason.clone(),
+                Err(Missing::Lost(reason)) => reason.clone(),
+                Err(Missing::NotSent(reason)) => format!("Not sent: {reason}"),
             };
             text += &format!("{time}\t{result}\n");
         }
@@ -179,20 +243,27 @@ impl Session {
 
     #[cfg(test)]
     pub fn record(&mut self, sent: f64, latency: Option<f32>) {
-        let outcome = Ok(match latency {
-            Some(ms) => Outcome::Reply {
-                from: self.address.unwrap(),
-                rtt: std::time::Duration::from_secs_f32(ms / 1000.0),
-                ttl: None,
-                bytes: 56,
-            },
-            None => Outcome::TimedOut,
-        });
-        self.stats.record(&outcome);
-        self.samples.push(Sample {
+        self.record_result(
             sent,
-            result: read(&outcome),
-        });
+            Ok(match latency {
+                Some(ms) => Outcome::Reply {
+                    from: self.address.unwrap(),
+                    rtt: std::time::Duration::from_secs_f32(ms / 1000.0),
+                    ttl: None,
+                    bytes: 56,
+                },
+                None => Outcome::TimedOut,
+            }),
+        );
+    }
+
+    #[cfg(test)]
+    pub fn record_result(&mut self, sent: f64, result: std::io::Result<Outcome>) {
+        // Make it something that already happened.
+        let latest = Instant::now() - std::time::Duration::from_secs_f64(sent);
+        self.epoch = self.epoch.min(latest);
+        self.stats.record(&result);
+        self.add(self.samples.len() as u64 + 1, sent, read(&result));
     }
 }
 
@@ -220,10 +291,18 @@ fn work(host: &str, stop: &AtomicBool, tx: &Sender<Message>, ctx: &egui::Context
 
     let mut stats = Stats::default();
     let result = ping_core::run(target, &Config::default(), stop, |event| match event {
-        Event::Sent { .. } => send(Message::Sent(Instant::now())),
-        Event::Done { result, .. } => {
+        Event::Sent { seq } => send(Message::Sent(seq, Instant::now())),
+        Event::Done { seq, result } => {
             stats.record(result);
-            send(Message::Done(read(result), stats.clone()));
+            send(Message::Done(seq, read(result), stats.clone()));
+        }
+        Event::Late { seq, rtt, .. } => {
+            stats.record_late(rtt);
+            send(Message::Late(
+                seq,
+                rtt.as_secs_f32() * 1000.0,
+                stats.clone(),
+            ));
         }
     });
     if let Err(e) = result {
@@ -231,17 +310,20 @@ fn work(host: &str, stop: &AtomicBool, tx: &Sender<Message>, ctx: &egui::Context
     }
 }
 
-fn read(result: &std::io::Result<Outcome>) -> Result<f32, String> {
-    match result {
-        Ok(Outcome::Reply { rtt, .. }) => Ok(rtt.as_secs_f32() * 1000.0),
-        Ok(Outcome::TimedOut) => Err("No reply".to_owned()),
-        Ok(Outcome::Unreachable { reason, .. }) => Err(reason.clone()),
-        Ok(Outcome::TtlExpired { .. }) => Err("Too many hops".to_owned()),
+fn read(result: &std::io::Result<Outcome>) -> Result<f32, Missing> {
+    Err(match result {
+        Ok(Outcome::Reply { rtt, .. }) => return Ok(rtt.as_secs_f32() * 1000.0),
+        Ok(Outcome::TimedOut) => Missing::Lost("No reply".to_owned()),
+        Ok(Outcome::Unreachable { reason, .. }) => Missing::Lost(reason.clone()),
+        Ok(Outcome::TtlExpired { .. }) => Missing::Lost("Too many hops".to_owned()),
         Err(e) => {
             let text = e.to_string();
-            Err(text.split(" (os error").next().unwrap_or(&text).to_owned())
+            let reason = text.split(" (os error").next().unwrap_or(&text);
+            // Windows adds a sentence about where to find help.
+            let reason = reason.split(". ").next().unwrap_or(reason);
+            Missing::NotSent(reason.trim_end_matches('.').to_owned())
         }
-    }
+    })
 }
 
 /// Find the host in whatever was typed or pasted, such as a web address.
@@ -309,6 +391,42 @@ mod tests {
     }
 
     #[test]
+    fn a_late_reply_replaces_the_loss() {
+        let (tx, rx) = channel();
+        let mut session = Session::idle("example.com".into(), Instant::now(), ZonedDateTime::now());
+        session.messages = Some(rx);
+        let mut stats = Stats::default();
+        let mut done = |seq, result: std::io::Result<Outcome>| {
+            stats.record(&result);
+            tx.send(Message::Done(seq, read(&result), stats.clone()))
+                .unwrap();
+        };
+        for seq in 1..=3 {
+            tx.send(Message::Sent(seq, Instant::now())).unwrap();
+        }
+        // Results can come in out of order.
+        done(2, Err(std::io::Error::other("No network. See Help.")));
+        done(1, Ok(Outcome::TimedOut));
+        done(3, Ok(Outcome::TimedOut));
+        assert_eq!(session.update(), 3);
+        assert_eq!(session.losing_streak(), 1);
+        stats.record_late(Duration::from_millis(1200));
+        tx.send(Message::Late(1, 1200.0, stats)).unwrap();
+        assert_eq!(session.update(), 0);
+
+        let text = session.as_text();
+        assert!(
+            text.contains("2 sent, 0 received, 1 late, 50.0% lost"),
+            "{text}"
+        );
+        let lines: Vec<_> = text.lines().filter_map(|l| l.split('\t').nth(1)).collect();
+        assert_eq!(
+            lines,
+            ["1200.000 ms, late", "Not sent: No network", "No reply"]
+        );
+    }
+
+    #[test]
     fn pings_loopback_and_stops() {
         let mut session = Session::start("127.0.0.1".into(), &egui::Context::default());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -319,7 +437,7 @@ mod tests {
         assert!(session.samples[0].result.is_ok());
         assert_eq!(session.stats.received, 1);
         session.stop();
-        assert!(session.phase == Phase::Stopped && session.in_flight.is_none());
+        assert!(session.phase == Phase::Stopped && session.in_flight().is_none());
         assert!(session.as_text().contains("1 sent, 1 received, 0.0% lost"));
     }
 }

@@ -6,6 +6,7 @@ what is still open. Last updated 2026-12-25, at version 0.1.0.
 | For | Read |
 |---|---|
 | Building, testing, command-line options | [README.md](README.md) |
+| What to build next | [PLAN.md](PLAN.md) |
 | How the app looks, moves and words things | [crates/ping-gui/DESIGN.md](crates/ping-gui/DESIGN.md) |
 | Rules for coding agents | [CLAUDE.md](CLAUDE.md) |
 
@@ -16,7 +17,8 @@ time. It is a proof of concept with a command-line tool and a desktop app on
 top of one shared library. It runs on Linux and Windows without admin rights.
 
 The first version of both is done and works. There is no release, installer or
-CI yet, and no agreed plan for what comes next.
+CI yet. The current goal is a log that holds up with an ISP, see
+[PLAN.md](PLAN.md).
 
 ## Requirements
 
@@ -29,6 +31,8 @@ CI yet, and no agreed plan for what comes next.
 | Sends ICMP itself instead of running the system `ping` | Done |
 | IPv4 and IPv6 | Done |
 | Tells a timeout, an unreachable host and an expired TTL apart | Done |
+| Loss covers only what the network lost, not late replies or faults on this computer | Done |
+| Sends on a fixed schedule, also while replies are missing | Done |
 
 ### Command line (`ping-tool`)
 
@@ -77,8 +81,12 @@ ping-cli ──┐
 ping-gui ──┘               └── windows.rs  iphlpapi.dll
 ```
 
-- `ping_core::run` sends probes one after another and blocks until it is done or
-  told to stop. It reports `Event::Sent` and `Event::Done` for each probe.
+- `ping_core::run` blocks until it is done or told to stop. It reports
+  `Event::Sent` and `Event::Done` for each probe, and `Event::Late` if a reply
+  comes after the timeout. Probes overlap, so their events can be interleaved.
+- `engine.rs` decides when to send and what counts as lost. The backends only
+  send and collect, so the rules are the same on both systems and can be tested
+  with a simulated clock.
 - The app calls it on a background thread (`session.rs`), which passes results
   to the window over a channel. The app needs `Sent` to draw a ping that is
   still waiting for its reply.
@@ -90,6 +98,12 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 |---|---|
 | Rust with a shared core library | One implementation of the network code for every front end |
 | A separate backend for each system | Neither system's way of pinging without admin rights exists on the other |
+| Probes overlap | Waiting for each reply before sending the next made an outage slow down sending, and so understated the loss |
+| Replies are recognised for 4 seconds after the timeout | To an ISP, slow and lost are different faults. The timeout is still reported right away and corrected if a reply comes |
+| Probes that could not be sent are left out of the loss | They say nothing about the network |
+| Expired TTLs and unreachable hosts count as loss | The probe was sent and did not arrive |
+| Missed probes are skipped after a pause of more than 0.1 seconds | Otherwise a computer waking from sleep would send a burst |
+| Windows requests are asynchronous, and the timeout is applied in `engine.rs` | Windows rounds short timeouts to about half a second |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
 | Controls drawn by the app itself | Stock egui controls look like a developer tool |
 | Direct3D 12 on Windows | Vulkan, which would be picked first, crashed inside Intel's driver. Set `WGPU_BACKEND` to try another |
@@ -101,8 +115,11 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 
 ## Known limits
 
-- Probes do not overlap. If a reply takes longer than the interval, the next
-  probe goes out late, so an interval shorter than the latency is not kept.
+- At most 4096 probes are tracked at once. Beyond that, late replies are given up
+  on early, and with a very long timeout and short interval sending slows down.
+- Reply times are taken when the program handles the reply, not when the network
+  card receives it, so a very busy computer can add to them.
+- A probe that is under way when the computer goes to sleep may count as lost.
 - A host name is looked up once, at the start. The first address is used, and
   the app has no way to choose between IPv4 and IPv6.
 - Windows does not report the reply TTL over IPv6.
@@ -112,17 +129,19 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 
 ## How well it is tested
 
-Automated tests cover the statistics, real pings over loopback, reading a host
-from pasted text, and the app's screens at several window sizes and in both
-themes. They must be run on Linux and Windows separately.
+Automated tests cover the schedule and what counts as lost on a simulated
+network, the statistics, real pings over loopback, reading a host from pasted
+text, and the app's screens at several window sizes and in both themes. They must
+be run on Linux and Windows separately.
 
-Timeouts, expired TTLs, unknown host names and missing routes were tried by hand
-with the command-line tool on both systems, and Ctrl+C on Linux.
+Timeouts, expired TTLs, unreachable hosts reported by a router, unknown host
+names and missing routes were tried by hand with the command-line tool on both
+systems, and Ctrl+C on Linux. So were late replies, by setting a timeout shorter
+than the latency.
 
 Not checked:
 
 - A normal Linux desktop. On Linux the app has only been run under WSL.
-- A router reporting that a host is unreachable.
 - IPv6 beyond loopback, because the development machine has no IPv6 connection.
 - Ctrl+C in the command-line tool on Windows.
 

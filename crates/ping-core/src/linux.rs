@@ -5,21 +5,26 @@
 //! arrive on the socket's error queue.
 
 use std::io;
-use std::mem::{size_of, size_of_val, zeroed};
+use std::mem::{size_of, size_of_val, take, zeroed};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::{Duration, Instant};
+use std::ptr::null;
+use std::time::Instant;
 
 use libc::{c_int, c_void};
 
-use crate::Outcome;
+use crate::engine::{Answer, Arrival, Transport};
+use crate::{Config, Outcome};
 
 const HEADER_LEN: usize = 8;
 
 pub struct Backend {
     socket: OwnedFd,
     target: SocketAddr,
+    /// The request to send. Only its sequence number changes.
+    packet: Vec<u8>,
     buf: Vec<u8>,
+    arrivals: Vec<Arrival>,
 }
 
 struct Received {
@@ -30,7 +35,7 @@ struct Received {
 }
 
 impl Backend {
-    pub fn new(target: SocketAddr, ttl: u8) -> io::Result<Self> {
+    pub fn new(target: SocketAddr, config: &Config) -> io::Result<Self> {
         let (domain, protocol) = match target {
             SocketAddr::V4(_) => (libc::AF_INET, libc::IPPROTO_ICMP),
             SocketAddr::V6(_) => (libc::AF_INET6, libc::IPPROTO_ICMPV6),
@@ -54,12 +59,16 @@ impl Backend {
 
         let options = match target {
             SocketAddr::V4(_) => [
-                (libc::IPPROTO_IP, libc::IP_TTL, ttl as c_int),
+                (libc::IPPROTO_IP, libc::IP_TTL, config.ttl.into()),
                 (libc::IPPROTO_IP, libc::IP_RECVTTL, 1),
                 (libc::IPPROTO_IP, libc::IP_RECVERR, 1),
             ],
             SocketAddr::V6(_) => [
-                (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS, ttl as c_int),
+                (
+                    libc::IPPROTO_IPV6,
+                    libc::IPV6_UNICAST_HOPS,
+                    config.ttl.into(),
+                ),
                 (libc::IPPROTO_IPV6, libc::IPV6_RECVHOPLIMIT, 1),
                 (libc::IPPROTO_IPV6, libc::IPV6_RECVERR, 1),
             ],
@@ -80,51 +89,44 @@ impl Backend {
         Ok(Self {
             socket,
             target,
+            packet: echo_request(target.is_ipv6(), crate::payload(config)),
             buf: vec![0; 65_536],
+            arrivals: Vec::new(),
         })
     }
 
-    pub fn ping(&mut self, seq: u16, payload: &[u8], timeout: Duration) -> io::Result<Outcome> {
-        // Late ICMP errors from earlier probes would otherwise fail this send.
-        while self.receive(libc::MSG_ERRQUEUE)?.is_some() {}
-
-        let packet = echo_request(self.target.is_ipv6(), seq, payload);
-        let started = Instant::now();
-        self.send(&packet)?;
-        let deadline = started + timeout;
-
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(Outcome::TimedOut);
-            }
-            let revents = self.poll(left)?;
-            let rtt = started.elapsed();
-
-            if revents & libc::POLLERR != 0
-                && let Some(r) = self.receive(libc::MSG_ERRQUEUE)?
-                && let Some((err, offender)) = r.error
+    /// Take in everything that is queued on the socket.
+    fn collect(&mut self) -> io::Result<()> {
+        let at = Instant::now();
+        while let Some(r) = self.receive(libc::MSG_ERRQUEUE)? {
+            // The queue returns the original request.
+            if let Some((err, offender)) = r.error
+                && let Some(seq) = parse_seq(&self.buf[..r.len])
             {
-                // The queue returns the original request.
-                if parse_seq(&self.buf[..r.len]) == Some(seq) {
-                    return self.error_outcome(err, offender);
-                }
-            }
-            if revents & libc::POLLIN != 0
-                && let Some(r) = self.receive(0)?
-                && self.is_reply(&self.buf[..r.len], seq)
-            {
-                return Ok(Outcome::Reply {
-                    from: r.from.unwrap_or(self.target.ip()),
-                    rtt,
-                    ttl: r.ttl,
-                    bytes: r.len - HEADER_LEN,
-                });
+                let answer = error_answer(err, offender);
+                self.arrivals.push(Arrival { seq, at, answer });
             }
         }
+        // An error here repeats one from the error queue, and reading it
+        // clears it. Replies behind it are picked up by the next call.
+        while let Ok(Some(r)) = self.receive(0) {
+            let packet = &self.buf[..r.len];
+            let reply_type = if self.target.is_ipv6() { 129 } else { 0 };
+            if packet.first() == Some(&reply_type)
+                && let Some(seq) = parse_seq(packet)
+            {
+                let answer = Answer::Reply {
+                    from: r.from.unwrap_or(self.target.ip()),
+                    ttl: r.ttl,
+                    bytes: r.len - HEADER_LEN,
+                };
+                self.arrivals.push(Arrival { seq, at, answer });
+            }
+        }
+        Ok(())
     }
 
-    fn send(&self, packet: &[u8]) -> io::Result<()> {
+    fn send_packet(&self) -> io::Result<()> {
         // SAFETY: sockaddr_storage is valid when zeroed and large and aligned
         // enough for either address type; both buffers outlive the call.
         check(unsafe {
@@ -146,8 +148,8 @@ impl Backend {
             };
             libc::sendto(
                 self.socket.as_raw_fd(),
-                packet.as_ptr().cast(),
-                packet.len(),
+                self.packet.as_ptr().cast(),
+                self.packet.len(),
                 0,
                 (&storage as *const libc::sockaddr_storage).cast(),
                 len as u32,
@@ -156,20 +158,22 @@ impl Backend {
         .map(drop)
     }
 
-    /// Wait for the socket; returns 0 on timeout or signal so the caller loops.
-    fn poll(&self, timeout: Duration) -> io::Result<i16> {
+    /// Wait for the socket. Returns early when a signal comes in.
+    fn poll(&self, until: Instant) -> io::Result<()> {
+        let left = until.saturating_duration_since(Instant::now());
         let mut fd = libc::pollfd {
             fd: self.socket.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        // Round up so a sub-millisecond remainder does not become a busy loop.
-        let ms = timeout.as_micros().div_ceil(1000).min(c_int::MAX as u128) as c_int;
-        // SAFETY: `fd` is one valid pollfd.
-        match check(unsafe { libc::poll(&mut fd, 1, ms) } as isize) {
-            Ok(_) => Ok(fd.revents),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(0),
-            Err(e) => Err(e),
+        // SAFETY: all-zero is a valid timespec, whatever its padding.
+        let mut timeout: libc::timespec = unsafe { zeroed() };
+        timeout.tv_sec = left.as_secs() as _;
+        timeout.tv_nsec = left.subsec_nanos() as _;
+        // SAFETY: `fd` is one valid pollfd and `timeout` outlives the call.
+        match check(unsafe { libc::ppoll(&mut fd, 1, &timeout, null()) } as isize) {
+            Err(e) if e.kind() != io::ErrorKind::Interrupted => Err(e),
+            _ => Ok(()),
         }
     }
 
@@ -227,42 +231,54 @@ impl Backend {
             Ok(Some(received))
         }
     }
+}
 
-    fn is_reply(&self, packet: &[u8], seq: u16) -> bool {
-        let reply_type = if self.target.is_ipv6() { 129 } else { 0 };
-        packet.first() == Some(&reply_type) && parse_seq(packet) == Some(seq)
+impl Transport for Backend {
+    fn send(&mut self, seq: u16) -> io::Result<()> {
+        self.packet[6..HEADER_LEN].copy_from_slice(&seq.to_be_bytes());
+        if self.send_packet().is_ok() {
+            return Ok(());
+        }
+        // The failure may be an ICMP error about an earlier probe, which the
+        // kernel reports on the next call, whatever that is. Only a failure
+        // that remains is about this probe.
+        self.collect()?;
+        self.send_packet()
     }
 
-    fn error_outcome(
-        &self,
-        err: libc::sock_extended_err,
-        from: Option<IpAddr>,
-    ) -> io::Result<Outcome> {
-        let os_error = io::Error::from_raw_os_error(err.ee_errno as i32);
-        let expired_type = match err.ee_origin {
-            libc::SO_EE_ORIGIN_ICMP => 11,
-            libc::SO_EE_ORIGIN_ICMP6 => 3,
-            // Generated locally, for example when the packet exceeds the MTU.
-            _ => return Err(os_error),
-        };
-        Ok(if err.ee_type == expired_type {
-            Outcome::TtlExpired { from }
-        } else {
-            Outcome::Unreachable {
-                from,
-                reason: strip_os_code(&os_error),
-            }
-        })
+    fn wait(&mut self, until: Instant) -> io::Result<(Instant, Vec<Arrival>)> {
+        if self.arrivals.is_empty() {
+            self.poll(until)?;
+        }
+        let at = Instant::now();
+        self.collect()?;
+        Ok((at, take(&mut self.arrivals)))
     }
 }
 
-fn echo_request(v6: bool, seq: u16, payload: &[u8]) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(HEADER_LEN + payload.len());
+fn error_answer(err: libc::sock_extended_err, from: Option<IpAddr>) -> Answer {
+    let os_error = io::Error::from_raw_os_error(err.ee_errno as i32);
+    let expired_type = match err.ee_origin {
+        libc::SO_EE_ORIGIN_ICMP => 11,
+        libc::SO_EE_ORIGIN_ICMP6 => 3,
+        // Generated locally, for example when the packet exceeds the MTU.
+        _ => return Answer::NotSent(os_error),
+    };
+    Answer::Rejected(if err.ee_type == expired_type {
+        Outcome::TtlExpired { from }
+    } else {
+        Outcome::Unreachable {
+            from,
+            reason: strip_os_code(&os_error),
+        }
+    })
+}
+
+/// An echo request with sequence number 0.
+fn echo_request(v6: bool, payload: impl Iterator<Item = u8>) -> Vec<u8> {
     // Type, code, then checksum and identifier, which the kernel fills in.
-    packet.extend([if v6 { 128 } else { 8 }, 0, 0, 0, 0, 0]);
-    packet.extend(seq.to_be_bytes());
-    packet.extend(payload);
-    packet
+    let header = [if v6 { 128 } else { 8 }, 0, 0, 0, 0, 0, 0, 0];
+    header.into_iter().chain(payload).collect()
 }
 
 fn parse_seq(packet: &[u8]) -> Option<u16> {
@@ -312,9 +328,10 @@ mod tests {
 
     #[test]
     fn echo_request_layout() {
-        let p = echo_request(false, 0x1234, &[9, 8]);
-        assert_eq!(p, [8, 0, 0, 0, 0, 0, 0x12, 0x34, 9, 8]);
-        assert_eq!(echo_request(true, 1, &[])[0], 128);
+        let mut p = echo_request(false, [9, 8].into_iter());
+        assert_eq!(p, [8, 0, 0, 0, 0, 0, 0, 0, 9, 8]);
+        assert_eq!(echo_request(true, [].into_iter())[0], 128);
+        p[6..8].copy_from_slice(&[0x12, 0x34]);
         assert_eq!(parse_seq(&p), Some(0x1234));
         assert_eq!(parse_seq(&p[..7]), None);
     }

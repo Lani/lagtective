@@ -5,7 +5,8 @@ usage and how to test.
 
 Before planning or adding a feature, read [PRD.md](PRD.md): requirements and their
 status, what was left out, past decisions with reasons, and known limits. Update
-it in the same change when any of that changes.
+it in the same change when any of that changes. [PLAN.md](PLAN.md) lists the
+planned work; tick off what you finish.
 
 ## Verifying changes
 

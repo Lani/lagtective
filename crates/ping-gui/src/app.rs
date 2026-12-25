@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::graph::Graph;
 use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
-use crate::session::{Phase, Session, format_ms, parse_host};
+use crate::session::{Missing, Phase, Session, format_ms, parse_host};
 use crate::theme::{self, Palette};
 use crate::widgets::{Icon, RollingText, RunButton, Segment, Segmented, TextButton, pill};
 
@@ -368,9 +368,9 @@ impl App {
                 );
                 self.last_shown = *ms;
             }
-            Some(Err(reason)) => {
+            Some(Err(missing)) => {
                 self.latency = RollingText::default();
-                waiting(reason, palette.lost);
+                waiting(missing.label(), palette.missing(missing));
             }
             None if session.is_active() => waiting("Pinging…", palette.muted),
             None => waiting("No pings yet", palette.muted),
@@ -378,10 +378,17 @@ impl App {
 
         let address = session.address.map(|a| a.to_string());
         let streak = session.losing_streak();
+        let not_sent = match session.samples.last().map(|s| &s.result) {
+            Some(Err(Missing::NotSent(reason))) => Some(reason),
+            _ => None,
+        };
         let status = match (&session.phase, address) {
             (Phase::LookingUp, _) => format!("Looking up {}", session.host),
             (Phase::Failed(reason), _) => reason.clone(),
             (Phase::Stopped, _) => "Stopped".to_owned(),
+            (Phase::Running, _) if let Some(reason) = not_sent => {
+                format!("Couldn’t send: {reason}. Check this computer’s connection.")
+            }
             (Phase::Running, Some(a)) if streak > 1 => {
                 format!("{streak} pings in a row lost to {a}")
             }
@@ -407,7 +414,8 @@ impl App {
                 format!("{} ms", format_ms(d.as_secs_f32() * 1000.0))
             })
         };
-        let lost = match stats.sent - stats.received {
+        let lost = match stats.lost() {
+            _ if stats.sent == 0 => "–".to_owned(),
             0 => "0 %".to_owned(),
             _ => format!("{:.1} %", stats.loss_percent()),
         };
@@ -418,7 +426,7 @@ impl App {
             (
                 "Lost",
                 lost,
-                if stats.sent > stats.received {
+                if stats.lost() > 0 {
                     palette.lost
                 } else {
                     palette.ink
@@ -679,6 +687,26 @@ mod tests {
             let mut harness = harness(size, theme, count);
             harness.get_by_label("Stop");
             harness.get_by_label("Copy");
+            shot(&mut harness, name);
+        }
+    }
+
+    #[test]
+    fn not_sent_looks_different_from_lost() {
+        for (theme, name) in [
+            (ThemePreference::Light, "not-sent-light"),
+            (ThemePreference::Dark, "not-sent-dark"),
+        ] {
+            let mut harness = harness([1120.0, 720.0], theme, 50);
+            let session = harness.state_mut().session.as_mut().unwrap();
+            let lost = session.stats.lost();
+            for i in 0..5 {
+                let error = std::io::Error::other("Network is unreachable");
+                session.record_result(50.0 + f64::from(i), Err(error));
+            }
+            assert_eq!(session.stats.lost(), lost);
+            assert_eq!(session.losing_streak(), 0);
+            harness.run_steps(90);
             shot(&mut harness, name);
         }
     }

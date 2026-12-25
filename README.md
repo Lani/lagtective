@@ -31,6 +31,8 @@ build is noticeably less smooth.
 - Drag the graph to look back, scroll to zoom.
 - Losses are red bands with a cross. Otherwise colour shows latency, from teal
   (fast) to orange (slow).
+- Grey bands with a dash are pings that this computer could not send. They do not
+  count as lost.
 - Enter starts, Esc stops, Ctrl+L goes to the host field.
 - The theme follows the system unless you pick one, and so does reduced motion.
 
@@ -89,12 +91,27 @@ ping-tool [OPTIONS] <HOST>
 |---|---|---|
 | `-c`, `--count` | Stop after this many probes | until Ctrl+C |
 | `-i`, `--interval` | Seconds between probes | 1 |
-| `-W`, `--timeout` | Seconds to wait for each reply | 1 |
+| `-W`, `--timeout` | Seconds a reply may take | 1 |
 | `-s`, `--size` | Payload size in bytes | 56 |
 | `-t`, `--ttl` | Outgoing TTL / hop limit | 64 |
 | `-4`, `-6` | Use IPv4 or IPv6 only | either |
 
-Exit codes: 0 = got replies, 1 = no replies, 2 = error.
+Exit codes: 0 = got replies in time, 1 = did not, 2 = error, also if nothing
+could be sent.
+
+What the results mean:
+
+| Result | Meaning | Counts as loss |
+|---|---|---|
+| Reply | Came within the timeout | No |
+| Late reply | Came up to 4 seconds after the timeout | No, listed as late |
+| Timed out | No reply, unless a late one follows | Yes |
+| Unreachable, TTL expired | The network reported a problem | Yes |
+| Not sent | A problem on this computer, such as no network | No, listed apart |
+
+Probes leave on schedule whether or not earlier ones were answered. After the
+last one it waits up to 4 seconds past the timeout for late replies. Ctrl+C ends
+it at once and leaves out probes that have no result yet.
 
 Over IPv6, Windows does not report the reply TTL.
 

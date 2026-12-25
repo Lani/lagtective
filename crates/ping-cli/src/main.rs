@@ -22,7 +22,7 @@ struct Args {
     #[arg(short, long, default_value = "1", value_parser = seconds)]
     interval: Duration,
 
-    /// Seconds to wait for each reply
+    /// Seconds a reply may take; after that it is late, or lost if it never comes
     #[arg(short = 'W', long, default_value = "1", value_parser = seconds)]
     timeout: Duration,
 
@@ -53,10 +53,12 @@ fn seconds(text: &str) -> Result<Duration, String> {
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// Exit codes follow Linux ping: 0 = got replies, 1 = no replies, 2 = error.
+/// Exit codes follow Linux ping: 0 = got replies in time, 1 = did not,
+/// 2 = error, also if nothing could be sent.
 fn main() -> ExitCode {
     match ping(Args::parse()) {
         Ok(stats) if stats.received > 0 => ExitCode::SUCCESS,
+        Ok(stats) if stats.sent == 0 && stats.not_sent > 0 => ExitCode::from(2),
         Ok(_) => ExitCode::from(1),
         Err(message) => {
             eprintln!("ping-tool: {message}");
@@ -79,6 +81,7 @@ fn ping(args: Args) -> Result<Stats, String> {
         timeout: args.timeout,
         payload_size: args.size.into(),
         ttl: args.ttl,
+        ..Config::default()
     };
 
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())?;
@@ -89,9 +92,11 @@ fn ping(args: Args) -> Result<Stats, String> {
         target.ip(),
         args.size
     );
-    let stats = ping_core::run(target, &config, &STOP, |event| {
-        if let Event::Done { seq, result } = event {
-            print_probe(seq, result);
+    let stats = ping_core::run(target, &config, &STOP, |event| match event {
+        Event::Sent { .. } => {}
+        Event::Done { seq, result } => print_probe(seq, result),
+        Event::Late { seq, from, rtt } => {
+            println!("seq={seq} late reply from {from} time={}", ms(rtt));
         }
     })
     .map_err(|e| e.to_string())?;
@@ -119,18 +124,26 @@ fn print_probe(seq: u64, result: &io::Result<Outcome>) {
             println!("seq={seq} {reason}{}", sender(from));
         }
         Ok(Outcome::TtlExpired { from }) => println!("seq={seq} TTL expired{}", sender(from)),
-        Err(e) => println!("seq={seq} error: {e}"),
+        Err(e) => println!("seq={seq} not sent: {e}"),
     }
 }
 
 fn print_summary(host: &str, stats: &Stats) {
     println!("\n--- {host} ---");
-    println!(
-        "{} sent, {} received, {:.1}% loss",
-        stats.sent,
-        stats.received,
-        stats.loss_percent()
-    );
+    let mut totals = format!("{} sent, {} received", stats.sent, stats.received);
+    if stats.late > 0 {
+        totals += &format!(", {} late", stats.late);
+    }
+    if stats.sent > 0 {
+        totals += &format!(", {:.1}% loss", stats.loss_percent());
+    }
+    println!("{totals}");
+    if stats.not_sent > 0 {
+        println!(
+            "{} not sent because of a problem on this computer, not counted as loss",
+            stats.not_sent
+        );
+    }
     if let (Some(min), Some(avg), Some(max), Some(dev)) =
         (stats.min(), stats.avg(), stats.max(), stats.std_dev())
     {

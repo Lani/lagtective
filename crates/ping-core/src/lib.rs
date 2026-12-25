@@ -6,10 +6,10 @@
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
+mod engine;
 mod stats;
 pub use stats::Stats;
 
@@ -31,8 +31,11 @@ pub struct Config {
     pub count: Option<u64>,
     /// Time between the start of consecutive probes.
     pub interval: Duration,
-    /// How long to wait for each reply.
+    /// How long a reply may take to count as received.
     pub timeout: Duration,
+    /// How long after the timeout a reply is still recognised as late. Without
+    /// one by then, the probe is lost.
+    pub late_window: Duration,
     /// Payload bytes, excluding the 8-byte ICMP header.
     pub payload_size: usize,
     /// Outgoing TTL / hop limit.
@@ -45,6 +48,7 @@ impl Default for Config {
             count: None,
             interval: Duration::from_secs(1),
             timeout: Duration::from_secs(1),
+            late_window: Duration::from_secs(4),
             payload_size: 56,
             ttl: 64,
         }
@@ -61,6 +65,7 @@ pub enum Outcome {
         ttl: Option<u8>,
         bytes: usize,
     },
+    /// No reply within the timeout. [`Event::Late`] follows if one still comes.
     TimedOut,
     /// A router or host reported that the probe could not be delivered.
     Unreachable {
@@ -96,84 +101,53 @@ pub fn resolve(host: &str, family: Family) -> io::Result<SocketAddr> {
         })
 }
 
-/// Sends probes to one target. Calls block, so a GUI should use a worker thread.
-pub struct Pinger {
-    backend: backend::Backend,
-    payload: Vec<u8>,
-    timeout: Duration,
-}
-
-impl Pinger {
-    pub fn new(target: SocketAddr, config: &Config) -> io::Result<Self> {
-        if config.payload_size > MAX_PAYLOAD {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("payload is limited to {MAX_PAYLOAD} bytes"),
-            ));
-        }
-        Ok(Self {
-            backend: backend::Backend::new(target, config.ttl)?,
-            payload: (0..config.payload_size).map(|i| i as u8).collect(),
-            timeout: config.timeout,
-        })
-    }
-
-    /// Send one probe and wait for its outcome.
-    pub fn ping(&mut self, seq: u16) -> io::Result<Outcome> {
-        self.backend.ping(seq, &self.payload, self.timeout)
-    }
-}
-
 /// Progress reported by [`run`]. `seq` counts from 1 and does not wrap.
+///
+/// Every `Sent` is followed by one `Done`, unless the run is stopped first.
+/// Probes overlap, so events of different probes can be interleaved.
 #[derive(Debug)]
 pub enum Event<'a> {
     /// A probe is about to be sent.
     Sent { seq: u64 },
-    /// The probe was answered, or given up on.
+    /// The probe was answered, or not within the timeout. An error means that
+    /// it could not be sent, so it says nothing about the network.
     Done {
         seq: u64,
         result: &'a io::Result<Outcome>,
+    },
+    /// A reply to a probe that was reported as [`Outcome::TimedOut`] before.
+    /// It was slow, not lost.
+    Late {
+        seq: u64,
+        from: IpAddr,
+        rtt: Duration,
     },
 }
 
 /// Ping `target` until `config.count` is reached or `stop` becomes true,
 /// reporting progress through `on_event`. Returns the final statistics.
+///
+/// Probes leave every `config.interval`, whether or not earlier ones were
+/// answered. After the last one this waits for replies that are still due;
+/// when stopped it returns at once, and probes without a result are left out
+/// of the statistics. It blocks, so a GUI should use a worker thread.
 pub fn run(
     target: SocketAddr,
     config: &Config,
     stop: &AtomicBool,
-    mut on_event: impl FnMut(Event),
+    on_event: impl FnMut(Event),
 ) -> io::Result<Stats> {
-    let mut pinger = Pinger::new(target, config)?;
-    let mut stats = Stats::default();
-    let mut n = 0u64;
-
-    while config.count.is_none_or(|c| n < c) && !stop.load(Ordering::Relaxed) {
-        let started = Instant::now();
-        n += 1;
-        on_event(Event::Sent { seq: n });
-        // The ICMP sequence field is 16 bits wide, so it wraps.
-        let result = pinger.ping(n as u16);
-        stats.record(&result);
-        on_event(Event::Done {
-            seq: n,
-            result: &result,
-        });
-
-        if config.count != Some(n) {
-            sleep_until(started + config.interval, stop);
-        }
+    if config.payload_size > MAX_PAYLOAD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("payload is limited to {MAX_PAYLOAD} bytes"),
+        ));
     }
-    Ok(stats)
+    let mut backend = backend::Backend::new(target, config)?;
+    engine::run(&mut backend, config, stop, on_event)
 }
 
-/// Sleep in short slices so that `stop` takes effect promptly.
-fn sleep_until(deadline: Instant, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        thread::sleep(left.min(Duration::from_millis(50)));
-    }
+/// Payload to send: 0, 1, 2 and so on.
+fn payload(config: &Config) -> impl Iterator<Item = u8> {
+    (0..config.payload_size).map(|i| i as u8)
 }

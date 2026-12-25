@@ -8,6 +8,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke,
 };
 
+use crate::session::Missing;
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
     pub ground: Color32,
@@ -97,6 +99,14 @@ impl Palette {
             }
         }
         self.scale[3]
+    }
+
+    /// Only a loss is the network's doing, so only that stands out.
+    pub fn missing(&self, missing: &Missing) -> Color32 {
+        match missing {
+            Missing::Lost(_) => self.lost,
+            Missing::NotSent(_) => self.muted,
+        }
     }
 
     /// Make egui's own parts (text field, tooltips, scroll bar) match.

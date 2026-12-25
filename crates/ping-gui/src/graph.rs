@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
-use crate::session::{Phase, Sample, Session, format_ms};
+use crate::session::{Missing, Phase, Sample, Session, format_ms};
 use crate::theme::{self, Palette};
 use crate::widgets::{Segment, Segmented, TextButton, pill};
 
@@ -176,7 +176,7 @@ impl Graph {
         let echo = self.echo.toward(1.0, motion, 0.55);
         draw_losses(&painter, view, samples, range.clone(), head, palette);
         let tip = draw_line(&painter, view, samples, range.clone(), head, palette);
-        if let Some(sent) = session.in_flight {
+        if let Some(sent) = session.in_flight() {
             draw_waiting(&painter, view, sent, session.now(), palette);
         }
         if let Some((tip, ms)) = tip {
@@ -214,7 +214,7 @@ impl Graph {
             let now = if motion.reduced {
                 // Move once per probe instead of continuously.
                 let last = session.samples.last().map(|s| s.sent);
-                session.in_flight.or(last).unwrap_or(0.0)
+                session.in_flight().or(last).unwrap_or(0.0)
             } else {
                 session.now()
             };
@@ -367,7 +367,7 @@ impl Graph {
         painter.vline(x, view.plot.top()..=view.plot.bottom(), line);
         let (value, color) = match &sample.result {
             Ok(ms) => (format!("{} ms", format_ms(*ms)), palette.latency(*ms)),
-            Err(reason) => (reason.clone(), palette.lost),
+            Err(missing) => (missing.label().to_owned(), palette.missing(missing)),
         };
         painter.circle_filled(pos2(x, y), 7.0, palette.ground);
         painter.circle_filled(pos2(x, y), 5.0, color);
@@ -468,7 +468,7 @@ fn keep_moving(ui: &Ui, session: &Session, points_per_second: f64) {
         return;
     }
     let mut wait = 0.25 / (points_per_second * f64::from(ui.pixels_per_point()));
-    if session.in_flight.is_some() {
+    if session.in_flight().is_some() {
         wait = wait.min(1.0 / 60.0);
     }
     if !focused {
@@ -530,7 +530,8 @@ fn draw_clock(painter: &Painter, view: View, session: &Session, span: f64, palet
 }
 
 /// Lost probes are bands over the full height with a cross at the bottom, so
-/// they stand out without relying on colour.
+/// they stand out without relying on colour. Probes that were not sent get a
+/// quiet band with a dash, as the network is not to blame.
 fn draw_losses(
     painter: &Painter,
     view: View,
@@ -541,12 +542,17 @@ fn draw_losses(
 ) {
     let mut i = range.start;
     while i < range.end {
-        if samples[i].result.is_ok() {
+        let Err(missing) = &samples[i].result else {
             i += 1;
             continue;
-        }
+        };
+        let lost = matches!(missing, Missing::Lost(_));
+        let color = palette.missing(missing);
         let first = i;
-        while i < range.end && samples[i].result.is_err() {
+        while i < range.end
+            && let Err(other) = &samples[i].result
+            && matches!(other, Missing::Lost(_)) == lost
+        {
             i += 1;
         }
         let newest = i == samples.len();
@@ -563,8 +569,8 @@ fn draw_losses(
             view.plot.y_range(),
         );
         let edge = view.edge(band.right());
-        let strong = palette.lost.gamma_multiply(0.24 * opacity * edge);
-        let faint = palette.lost.gamma_multiply(0.05 * opacity * edge);
+        let strong = color.gamma_multiply(0.24 * opacity * edge);
+        let faint = color.gamma_multiply(0.05 * opacity * edge);
         let mut mesh = Mesh::default();
         for (pos, color) in [
             (band.left_top(), faint),
@@ -578,19 +584,29 @@ fn draw_losses(
         mesh.add_triangle(0, 2, 3);
         painter.add(mesh);
 
-        let cross = |x: f32| {
+        let mark = |x: f32| {
             let (c, r) = (pos2(x, view.plot.bottom()), 4.0 * opacity);
-            let stroke = Stroke::new(2.0, palette.lost.gamma_multiply(opacity * view.edge(x)));
-            painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
-            painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+            let stroke = Stroke::new(2.0, color.gamma_multiply(opacity * view.edge(x)));
+            draw_mark(painter, c, r, lost, stroke);
         };
         if view.scale >= 11.0 {
             for sample in &samples[first..i] {
-                cross(view.x(sample.sent));
+                mark(view.x(sample.sent));
             }
         } else if band.width() >= 10.0 {
-            cross(band.center().x);
+            mark(band.center().x);
         }
+    }
+}
+
+/// A cross for a lost probe, a dash for one that was not sent.
+pub fn draw_mark(painter: &Painter, center: Pos2, radius: f32, lost: bool, stroke: Stroke) {
+    let (c, r) = (center, radius);
+    if lost {
+        painter.line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
+        painter.line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+    } else {
+        painter.line_segment([c + vec2(-r, 0.0), c + vec2(r, 0.0)], stroke);
     }
 }
 

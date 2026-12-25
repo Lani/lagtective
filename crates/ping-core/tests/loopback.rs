@@ -3,27 +3,37 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ping_core::{Config, Event, Family, MAX_PAYLOAD, Outcome, Pinger, resolve, run};
+use ping_core::{Config, Event, Family, MAX_PAYLOAD, Outcome, resolve, run};
 
 fn assert_replies(host: &str, payload_size: usize) {
     let target = resolve(host, Family::Any).unwrap();
     let config = Config {
+        count: Some(5),
+        interval: Duration::from_millis(10),
         payload_size,
         ..Config::default()
     };
-    let mut pinger = Pinger::new(target, &config).unwrap();
-    for seq in [1, 2, u16::MAX, 0] {
-        match pinger.ping(seq).unwrap() {
-            Outcome::Reply {
+    let mut replies = Vec::new();
+    let stats = run(target, &config, &AtomicBool::new(false), |event| {
+        let Event::Done { seq, result } = event else {
+            return;
+        };
+        match result {
+            Ok(Outcome::Reply {
                 from, bytes, rtt, ..
-            } => {
-                assert_eq!(from, target.ip());
-                assert_eq!(bytes, payload_size);
-                assert!(rtt < config.timeout);
+            }) => {
+                assert_eq!(*from, target.ip());
+                assert_eq!(*bytes, payload_size);
+                assert!(*rtt < config.timeout);
+                replies.push(seq);
             }
             other => panic!("{host} seq {seq}: {other:?}"),
         }
-    }
+    })
+    .unwrap();
+    replies.sort();
+    assert_eq!(replies, [1, 2, 3, 4, 5]);
+    assert_eq!((stats.sent, stats.received, stats.lost()), (5, 5, 0));
 }
 
 #[test]
@@ -47,29 +57,38 @@ fn payload_size_limits() {
         ..Config::default()
     };
     let target = resolve("127.0.0.1", Family::V4).unwrap();
-    assert!(Pinger::new(target, &config).is_err());
+    assert!(run(target, &config, &AtomicBool::new(false), |_| {}).is_err());
 }
 
 #[test]
-fn run_honours_count_and_stop() {
+fn many_probes_at_once() {
     let target = resolve("127.0.0.1", Family::V4).unwrap();
-    let mut config = Config {
-        count: Some(3),
-        interval: Duration::from_millis(10),
+    let config = Config {
+        count: Some(500),
+        interval: Duration::ZERO,
+        ..Config::default()
+    };
+    let stats = run(target, &config, &AtomicBool::new(false), |_| {}).unwrap();
+    assert_eq!((stats.sent, stats.received), (500, 500));
+}
+
+#[test]
+fn stops_when_asked() {
+    let target = resolve("127.0.0.1", Family::V4).unwrap();
+    let config = Config {
+        interval: Duration::from_millis(100),
         ..Config::default()
     };
     let stop = AtomicBool::new(false);
-    let stats = run(target, &config, &stop, |_| {}).unwrap();
-    assert_eq!((stats.sent, stats.received), (3, 3));
-
-    config.count = None;
     let stats = run(target, &config, &stop, |event| {
-        if let Event::Sent { seq: 2 } = event {
+        if let Event::Sent { seq: 3 } = event {
             stop.store(true, Ordering::Relaxed);
         }
     })
     .unwrap();
-    assert_eq!(stats.sent, 2);
+    // The third is left out if its reply was not in yet.
+    assert!((2..=3).contains(&stats.sent), "{stats:?}");
+    assert_eq!(stats.lost(), 0);
 }
 
 #[test]
