@@ -153,6 +153,10 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 | Google Sans Flex, embedded and modified | Looks the same on every system, and digits of equal width do not jitter |
 | MSVC only on Windows | Supporting the GNU toolchain held dependencies back on old versions |
 | Latest stable Rust and dependencies | The project is new and has no older platform to support |
+| The name is Lagtective (not used in the code yet) | Lag + detective: it finds out who did it, and gamers get it at once. On 26 December 2026 it was free as .com, .app, crate and GitHub repository. LagWitness, Sherlag, Pingquisition and others were considered |
+| AGPL-3.0 (not added yet) | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
+| Recordings will be saved by themselves, and removed after 30 days unless kept (not built yet) | People only know afterwards that they needed one. Until it is built, the app saves only when asked |
+| The website is apps.lani.nu/lagtective, on GitHub Pages | Free, and one subdomain serves all apps. A .com for each free app would add up |
 | `rust-toolchain.toml`, not `.prototools` | rustup picks the compiler and ignores `.prototools`; proto reads both |
 
 ## Known limits
@@ -225,11 +229,10 @@ Not checked:
 
 ## Open questions for the owner
 
-1. Is this meant to be released, or to stay a proof of concept? Releasing needs
-   installers, CI and a license for the code; today only the font has one.
-2. Who is it for: people checking their own connection, or network
-   professionals? That decides whether settings and several hosts come first.
-3. Is macOS wanted?
+Answered: it will be released for free, for home users and gamers who want to know
+whether lag is their own network or their provider, and to prove it.
+
+1. Is macOS wanted?
 
 ## Keeping this up to date
 

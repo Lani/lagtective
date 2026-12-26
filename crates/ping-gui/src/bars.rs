@@ -165,8 +165,9 @@ impl Bars {
         }
         let mut painter = ui.painter_at(rect);
         painter.multiply_opacity(room.open);
-        let beside_names = Rect::from_min_max(pos2(view.plot.left(), rect.top()), rect.max);
-        let beside_names = painter.with_clip_rect(beside_names);
+        // Between the names and the values.
+        let inside = Rect::from_x_y_ranges(view.plot.x_range(), rect.y_range());
+        let inside = painter.with_clip_rect(inside);
         self.rows.resize_with(session.tracks.len(), || Row {
             touch: Touch::default(),
             head: Spring::new(1.0),
@@ -213,7 +214,7 @@ impl Bars {
             let line = view.plot.left()..=view.plot.right();
             painter.hline(line, row.bottom() - 4.0, ground);
             draw_row(
-                &beside_names,
+                &inside,
                 view,
                 row,
                 &marks[index],

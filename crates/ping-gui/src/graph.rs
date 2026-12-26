@@ -301,12 +301,16 @@ impl Graph {
 
         let head = self.head.toward(1.0, motion, 0.3);
         let echo = self.echo.toward(1.0, motion, 0.55);
-        draw_losses(&painter, view, samples, range.clone(), head, palette);
-        let tip = draw_line(&painter, view, samples, range.clone(), head, palette);
-        if let Some(sent) = session.in_flight() {
+        // While looking back there are newer pings. They run off the window, or
+        // stop where the values of the rows begin.
+        let edge = lerp(rect.right(), plot.right(), room.open);
+        let inside = painter.with_clip_rect(rect.with_max_x(edge));
+        draw_losses(&inside, view, samples, range.clone(), head, palette);
+        let tip = draw_line(&inside, view, samples, range.clone(), head, palette);
+        if let Some(sent) = session.in_flight().filter(|t| view.x(*t) <= edge + 1.0) {
             draw_waiting(&painter, view, sent, session.now(), palette);
         }
-        if let Some((tip, ms)) = tip {
+        if let Some((tip, ms)) = tip.filter(|(tip, _)| tip.x <= edge + 1.0) {
             let color = palette.latency(ms);
             if session.phase == Phase::Running && !motion.reduced {
                 let ring = Stroke::new(1.5, color.gamma_multiply(0.6 * (1.0 - echo)));
@@ -322,7 +326,8 @@ impl Graph {
             // The names and the values of the rows are not about a moment.
             .filter(|p| p.y < below.top() || p.x > plot.left() - 6.0)
             .filter(|p| p.x < plot.right() + RIGHT)
-            .and_then(|p| nearest(samples, range, view, p.x));
+            .and_then(|p| nearest(samples, range, view, p.x))
+            .filter(|i| view.x(samples[*i].sent) <= plot.right() + 1.0);
         if ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
             self.ignore_pointer = false;
         }

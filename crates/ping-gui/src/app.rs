@@ -1212,6 +1212,25 @@ mod tests {
         assert_eq!(harness.state().pointed, pinned);
         click(&mut harness, away);
         assert_eq!(harness.state().pointed, None);
+        // Newer pings lie beyond the edge now, and cannot be pointed at there.
+        harness.get_by_label("Back to live").click();
+        harness.run_steps(90);
+        harness.drag_at(pos2(300.0, 420.0));
+        harness.run_steps(2);
+        for i in 0..20 {
+            harness.hover_at(pos2(300.0 + 12.0 * i as f32, 420.0));
+            harness.run_steps(1);
+        }
+        harness.drop_at(pos2(540.0, 420.0));
+        harness.run_steps(90);
+        shot(&mut harness, "beyond-edge");
+        harness.hover_at(pos2(725.0, 420.0));
+        harness.run_steps(5);
+        let (_, end) = harness.state().graph.in_view();
+        let session = harness.state().session.as_ref().unwrap();
+        let pointed = harness.state().pointed.map(|p| session.samples[p.0].sent);
+        assert!(session.samples.last().unwrap().sent > end + 1.0);
+        assert!(pointed.is_none_or(|sent| sent <= end + 0.1), "{pointed:?}");
     }
 
     #[test]
