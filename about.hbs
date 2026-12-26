@@ -1,0 +1,15 @@
+Licenses of the software that is part of Lagtective.
+
+Lagtective itself is under the GNU AGPL 3.0, see the file LICENSE.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

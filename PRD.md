@@ -1,4 +1,4 @@
-# ping-tool: product requirements and status
+# Lagtective: product requirements and status
 
 What the product is for, what has been built, why it was built that way, and
 what is still open. Last updated 2026-12-25, at version 0.1.0.
@@ -7,18 +7,17 @@ what is still open. Last updated 2026-12-25, at version 0.1.0.
 |---|---|
 | Building, testing, command-line options | [README.md](README.md) |
 | What to build next | [PLAN.md](PLAN.md) |
-| How the app looks, moves and words things | [crates/ping-gui/DESIGN.md](crates/ping-gui/DESIGN.md) |
+| How the app looks, moves and words things | [crates/lagtective-gui/DESIGN.md](crates/lagtective-gui/DESIGN.md) |
 | Rules for coding agents | [CLAUDE.md](CLAUDE.md) |
 
 ## Summary
 
-ping-tool shows whether a host answers, how fast, and how that changes over
+Lagtective shows whether a host answers, how fast, and how that changes over
 time. It is a proof of concept with a command-line tool and a desktop app on
 top of one shared library. It runs on Linux and Windows without admin rights.
 
-The first version of both is done and works. There is no release, installer or
-CI yet. The current goal is a log that holds up with an ISP, see
-[PLAN.md](PLAN.md).
+The first version of both is done and works. There is no release yet. The
+current goal is a first public release, see [PLAN.md](PLAN.md).
 
 ## Requirements
 
@@ -34,7 +33,7 @@ CI yet. The current goal is a log that holds up with an ISP, see
 | Loss covers only what the network lost, not late replies or faults on this computer | Done |
 | Sends on a fixed schedule, also while replies are missing | Done |
 
-### Command line (`ping-tool`)
+### Command line (`lagtective-cli`)
 
 | Requirement | Status |
 |---|---|
@@ -46,7 +45,7 @@ CI yet. The current goal is a log that holds up with an ISP, see
 | Ping several hosts at once, in one log | Done |
 | Find the nearest routers and tell between which of them an outage was | Done |
 
-### Desktop app (`ping-gui`)
+### Desktop app (`lagtective`)
 
 The brief was to limit the first version to the basics, a ping log and a graph,
 and make those stand out. It should look professional and ahead of its time, be
@@ -86,18 +85,18 @@ so check with the owner before building one.
 - A list of outages in the app. It shows how many there were and the longest; the
   command line lists them all.
 - Alerts, a full traceroute and running in the background.
-- macOS. `ping-core` refuses to compile on anything but Linux and Windows.
-- Installers, signed builds, automatic updates and CI.
+- macOS. `lagtective-core` refuses to compile on anything but Linux and Windows.
+- Installers, signed builds and automatic updates.
 
 ## How it fits together
 
 ```
-ping-cli ──┐
-           ├── ping-core ──┬── linux.rs    ICMP datagram sockets
-ping-gui ──┘               └── windows.rs  iphlpapi.dll
+lagtective-cli ──┐
+           ├── lagtective-core ──┬── linux.rs    ICMP datagram sockets
+lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 ```
 
-- `ping_core::run` blocks until it is done or told to stop. It reports
+- `lagtective_core::run` blocks until it is done or told to stop. It reports
   `Event::Sent` and `Event::Done` for each probe, and `Event::Late` if a reply
   comes after the timeout. Probes overlap, so their events can be interleaved.
 - `engine.rs` decides when to send and what counts as lost. The backends only
@@ -113,7 +112,7 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
   to the window over a channel. Each target is a `Track`, and a `Session` reads
   like the one that is shown. The app needs `Sent` to draw a ping that is
   still waiting for its reply.
-- Network code belongs in `ping-core`, so both front ends get it.
+- Network code belongs in `lagtective-core`, so both front ends get it.
 
 ## Decisions and why
 
@@ -153,11 +152,11 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 | Google Sans Flex, embedded and modified | Looks the same on every system, and digits of equal width do not jitter |
 | MSVC only on Windows | Supporting the GNU toolchain held dependencies back on old versions |
 | Latest stable Rust and dependencies | The project is new and has no older platform to support |
-| The name is Lagtective (not used in the code yet) | Lag + detective: it finds out who did it, and gamers get it at once. On 26 December 2026 it was free as .com, .app, crate and GitHub repository. LagWitness, Sherlag, Pingquisition and others were considered |
-| AGPL-3.0 (not added yet) | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
+| The name is Lagtective | Lag + detective: it finds out who did it, and gamers get it at once. On 26 December 2026 it was free as .com, .app, crate and GitHub repository. LagWitness, Sherlag, Pingquisition and others were considered |
+| AGPL-3.0 | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
 | Recordings will be saved by themselves, and removed after 30 days unless kept (not built yet) | People only know afterwards that they needed one. Until it is built, the app saves only when asked |
 | The website is apps.lani.nu/lagtective, on GitHub Pages | Free, and one subdomain serves all apps. A .com for each free app would add up |
-| Releases will be built by a workflow of our own (not built yet) | Formats can be added one at a time. `dist` builds neither deb, rpm nor Flatpak |
+| Releases are built by a workflow of our own, when a version tag is pushed | Formats can be added one at a time. `dist` builds neither deb, rpm nor Flatpak |
 | No Flatpak on Flathub for now | Flathub may reject apps with AI-generated code, and wants a history of releases first. Linux gets a tar.gz, and later deb and rpm |
 | `rust-toolchain.toml`, not `.prototools` | rustup picks the compiler and ignores `.prototools`; proto reads both |
 
@@ -218,7 +217,7 @@ The place of an outage was tried on a simulated network with three routers on
 Linux, by stopping the traffic at each one, at one host, and by letting a router
 ignore pings. Finding the routers was tried on both systems on a real connection.
 The app has a test for that too, which only runs when asked, as it needs internet:
-`cargo test -p ping-gui -- --ignored`.
+`cargo test -p lagtective-gui -- --ignored`.
 
 Not checked:
 

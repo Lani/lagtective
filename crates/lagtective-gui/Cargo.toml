@@ -1,0 +1,28 @@
+[package]
+name = "lagtective-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lagtective"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", features = ["persistence"] }
+jiff = "1.1.1"
+mundy = { version = "0.2.3", default-features = false, features = ["async-io", "callback", "color-scheme", "reduced-motion"] }
+lagtective-core = { path = "../lagtective-core" }
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

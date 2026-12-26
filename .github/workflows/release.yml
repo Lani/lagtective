@@ -1,0 +1,95 @@
+# Pushing a tag such as v0.1.0 builds the downloads and makes a draft release,
+# to look at before publishing it.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # The oldest Ubuntu there is, so that the programs run on old systems.
+          - os: ubuntu-22.04
+            system: linux-x86_64
+          - os: windows-latest
+            system: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag is the version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          }
+          echo "NAME=lagtective-$version-${{ matrix.system }}" >> "$GITHUB_ENV"
+      - name: Allow pings without root, and install a graphics driver
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 mesa-vulkan-drivers
+      - run: rustup toolchain install
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Get cargo-about
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          target=x86_64-unknown-linux-musl
+          if [ "$RUNNER_OS" = Windows ]; then target=x86_64-pc-windows-msvc; fi
+          gh release download 0.9.3 --repo EmbarkStudios/cargo-about --pattern "*$target.tar.gz"
+          mkdir about && tar xzf cargo-about-*.tar.gz --strip-components=1 -C about
+      - name: Put the download together
+        run: |
+          mkdir "$NAME"
+          about/cargo-about generate --locked --fail about.hbs -o "$NAME/THIRD-PARTY-LICENSES.txt"
+          cp LICENSE README.md CHANGELOG.md "$NAME/"
+          cp crates/lagtective-gui/assets/GoogleSansFlex-OFL.txt "$NAME/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/lagtective.exe target/release/lagtective-cli.exe "$NAME/"
+            7z a "$NAME.zip" "$NAME"
+          else
+            cp target/release/lagtective target/release/lagtective-cli "$NAME/"
+            cp -r packaging/linux/* "$NAME/"
+            tar czf "$NAME.tar.gz" "$NAME"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            lagtective-*.zip
+            lagtective-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd downloads && sha256sum lagtective-* > SHA256SUMS)
+          # The part of the release notes about this version.
+          awk -v version="${GITHUB_REF_NAME#v}" '/^## /{on = $2 == version; next} on' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "::error::CHANGELOG.md says nothing about this version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" downloads/* --verify-tag --draft \
+            --title "Lagtective ${GITHUB_REF_NAME#v}" --notes-file notes.md

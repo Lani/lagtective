@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lagtective
+GenericName=Ping monitor
+Comment=Find out where lag comes from
+Exec=lagtective
+Icon=com.lani78.Lagtective
+Terminal=false
+Categories=Network;Monitor;
+Keywords=ping;lag;latency;network;
+StartupWMClass=com.lani78.Lagtective

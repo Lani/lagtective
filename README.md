@@ -1,31 +1,33 @@
-# ping-tool
+# Lagtective
 
-Proof of concept of a cross-platform ping tool in Rust. It sends ICMP echo
-requests itself, without admin or root rights and without running the system
-`ping` command.
+<img src="crates/lagtective-gui/assets/icon/lagtective.svg" alt="" width="96" align="right">
 
-| Platform | Method |
-|---|---|
-| Linux | Unprivileged ICMP datagram sockets |
-| Windows | ICMP helper API (`iphlpapi.dll`) |
+**Is it your own network, your internet provider, or the game?** Lagtective
+pings the routers on the way along with the host, and shows where a delay or a
+lost ping came from. It runs on Windows and Linux, and needs no admin or root
+rights.
 
-## Layout
+![The app, with a graph of the latency and a row of bars for each part of the way](docs/screenshot.png)
 
-- `crates/ping-core`: the library, shared by any front end
-- `crates/ping-cli`: the command-line tool, `ping-tool`
-- `crates/ping-gui`: the desktop app, `ping-gui`
+## Download
 
-New to the project? [PRD.md](PRD.md) covers what it is for, what is done, why it
-was built this way and what is still open.
+Get the newest version from
+[Releases](https://github.com/Lani/lagtective/releases). There is none yet; until
+then, [build it from source](#building-from-source).
+
+| System | File | |
+|---|---|---|
+| Windows | `lagtective-<version>-windows-x86_64.zip` | Unpack it and start `lagtective.exe` |
+| Linux | `lagtective-<version>-linux-x86_64.tar.gz` | Unpack it and start `./lagtective` |
+
+`SHA256SUMS` lists their checksums. The programs are not signed yet, so Windows
+may warn before starting one. What is new is in the
+[release notes](CHANGELOG.md).
 
 ## Desktop app
 
-```
-cargo run --release -p ping-gui
-```
-
-Add `-- example.com` to start pinging right away, or `-- log.csv` to open a log. Use `--release`: a debug
-build is noticeably less smooth.
+Type a host and press Enter. To start right away, give it on the command line,
+as in `lagtective example.com`, or give the file of a log to open it.
 
 - Below the graph is a row for each part of the way: to the nearest routers,
   which are found by themselves, and on to each host. The bars show the delay
@@ -68,49 +70,14 @@ sudo dnf install libwayland-client libxkbcommon libxkbcommon-x11 \
   mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers libX11-xcb libXcursor libXi
 ```
 
-## Test and run
+## Command line
 
-The Rust version is pinned in `rust-toolchain.toml`, which both rustup and
-[proto](https://moonrepo.dev/proto) read.
-
-### Linux (including WSL)
-
-```bash
-cargo test
-cargo run -p ping-cli -- -c 3 1.1.1.1
-```
-
-Your group must be within the range in `net.ipv4.ping_group_range`
-(check with `sysctl net.ipv4.ping_group_range`).
-
-### Windows (PowerShell)
-
-Building needs the Visual Studio Build Tools with the "Desktop development with
-C++" workload, which provides the MSVC linker.
-
-```powershell
-cargo test
-cargo run -p ping-cli -- -c 3 1.1.1.1
-```
-
-### Windows, building from a WSL checkout
-
-There is no need to copy the project. Change to its network path (run
-`wslpath -w .` in WSL to get it) and keep the build output on the Windows disk:
-
-```powershell
-cd \\wsl.localhost\<distro>\home\<user>\code\ping-tool
-$env:CARGO_TARGET_DIR = "$env:TEMP\ping-tool-target"
-```
-
-Then run the `cargo` commands above.
-
-## Usage
+`lagtective-cli` does the same without a window.
 
 ```
-ping-tool [OPTIONS] <HOST>...
-ping-tool --path [HOST]...
-ping-tool --analyze <FILE>
+lagtective-cli [OPTIONS] <HOST>...
+lagtective-cli --path [HOST]...
+lagtective-cli --analyze <FILE>
 ```
 
 | Option | Meaning | Default |
@@ -153,7 +120,7 @@ Pinging one host only shows that something along the way failed. To see where,
 ping the routers on the way as well:
 
 ```bash
-ping-tool --path --log connection.csv
+lagtective-cli --path --log connection.csv
 ```
 
 This looks up which routers the pings pass, from your own up to the first one of
@@ -178,13 +145,13 @@ Outages of all hosts at once: 1
 - The routers are looked up once, at the start.
 
 Several hosts can also be compared without `--path`:
-`ping-tool 1.1.1.1 example.com`.
+`lagtective-cli 1.1.1.1 example.com`.
 
 ## Logs
 
 ```bash
-ping-tool --log connection.csv 1.1.1.1
-ping-tool --analyze connection.csv
+lagtective-cli --log connection.csv 1.1.1.1
+lagtective-cli --analyze connection.csv
 ```
 
 The analysis shows the loss, the latencies, and when each outage began and how
@@ -222,7 +189,72 @@ lines are mixed:
   as the delimiter and English as the locale. Do not save over the original:
   the result may no longer open here.
 
-## Licenses
+## Building from source
+
+It sends ICMP echo requests itself, without running the system `ping` command:
+through unprivileged ICMP datagram sockets on Linux, and the ICMP helper API
+(`iphlpapi.dll`) on Windows.
+
+```bash
+cargo run --release -p lagtective-gui
+```
+
+Use `--release`: a debug build is noticeably less smooth.
+
+The Rust version is pinned in `rust-toolchain.toml`, which both rustup and
+[proto](https://moonrepo.dev/proto) read.
+
+### Linux (including WSL)
+
+```bash
+cargo test
+cargo run -p lagtective-cli -- -c 3 1.1.1.1
+```
+
+Your group must be within the range in `net.ipv4.ping_group_range`
+(check with `sysctl net.ipv4.ping_group_range`).
+
+### Windows (PowerShell)
+
+Building needs the Visual Studio Build Tools with the "Desktop development with
+C++" workload, which provides the MSVC linker.
+
+```powershell
+cargo test
+cargo run -p lagtective-cli -- -c 3 1.1.1.1
+```
+
+### Windows, building from a WSL checkout
+
+There is no need to copy the project. Change to its network path (run
+`wslpath -w .` in WSL to get it) and keep the build output on the Windows disk:
+
+```powershell
+cd \\wsl.localhost\<distro>\home\<user>\code\ping-tool
+$env:CARGO_TARGET_DIR = "$env:TEMP\lagtective-target"
+```
+
+Then run the `cargo` commands above.
+
+## Layout
+
+- `crates/lagtective-core`: the library, shared by any front end
+- `crates/lagtective-cli`: the command-line tool, `lagtective-cli`
+- `crates/lagtective-gui`: the desktop app, `lagtective`
+
+New to the project? [PRD.md](PRD.md) covers what it is for, what is done, why it
+was built this way and what is still open. [PLAN.md](PLAN.md) lists what comes
+next.
+
+## License
+
+Copyright © 2026 Niklas Lagergren.
+
+Lagtective is free software under the
+[GNU Affero General Public License, version 3](LICENSE). Anyone may use, change
+and share it. Whoever passes on a changed version, or lets others use one over a
+network, has to share its source under the same license.
 
 The app embeds a modified copy of Google Sans Flex (fewer axes, fixed-width
-digits) under the [SIL Open Font License](crates/ping-gui/assets/GoogleSansFlex-OFL.txt).
+digits) under the [SIL Open Font License](crates/lagtective-gui/assets/GoogleSansFlex-OFL.txt).
+Downloads come with the licenses of all the software that is in them.

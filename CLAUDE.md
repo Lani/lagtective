@@ -1,4 +1,4 @@
-# ping-tool
+# Lagtective
 
 Proof of concept cross-platform ping tool (Rust). See @README.md for layout,
 usage and how to test.
@@ -16,7 +16,7 @@ Test on both Linux and Windows: each has its own backend (`linux.rs`,
 On this machine Windows can be driven from WSL with `powershell.exe`:
 
 ```bash
-cd /mnt/c && powershell.exe -NoProfile -Command '$env:CARGO_TARGET_DIR="$env:TEMP\ping-tool-target"; Set-Location "'"$(wslpath -w /home/lani/code/ping-tool)"'"; cargo test --locked'
+cd /mnt/c && powershell.exe -NoProfile -Command '$env:CARGO_TARGET_DIR="$env:TEMP\lagtective-target"; Set-Location "'"$(wslpath -w /home/lani/code/ping-tool)"'"; cargo test --locked'
 ```
 
 The Rust version is pinned in `rust-toolchain.toml`.
@@ -24,15 +24,15 @@ The Rust version is pinned in `rust-toolchain.toml`.
 ## GUI
 
 **Before adding or changing anything visible, read
-[crates/ping-gui/DESIGN.md](crates/ping-gui/DESIGN.md).** It covers the design
+[crates/lagtective-gui/DESIGN.md](crates/lagtective-gui/DESIGN.md).** It covers the design
 goals, colour, type, motion, controls, dialogs and wording. In short:
 
-- `ping-gui` uses egui but draws its own controls (`widgets.rs`). Do not add
+- `lagtective-gui` uses egui but draws its own controls (`widgets.rs`). Do not add
   stock egui buttons or checkboxes.
 - Controls are monochrome; colour is only for data (`theme.rs`).
 - Animate with `Spring` (`motion.rs`), and never make input wait for motion.
 - Look at the result after visual changes. The UI tests save images if
-  `PING_GUI_SHOTS` is set to a folder. This needs a graphics driver; WSL here
+  `LAGTECTIVE_SHOTS` is set to a folder. This needs a graphics driver; WSL here
   has Mesa's.
 
 ## Versions

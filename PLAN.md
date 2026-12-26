@@ -20,36 +20,36 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 
 ## Step 1: Name, icon and first release (M)
 
-- [ ] Rename the project and the crates to Lagtective. The programs become
+- [x] Rename the project and the crates to Lagtective. The programs become
       `lagtective` for the app and `lagtective-cli`. Nothing has to keep working
       under the old names, as the project was private so far. Check trademarks
       and app stores for the name first. The repository on GitHub is already
       `Lani/lagtective`
-- [ ] **A new icon** that is flashy and fits the name. First idea: a magnifying
-      glass whose lens shows a ping line with one spike, in the teal and orange of
-      the app. Make three sketches to choose from. It must be readable at 16
-      points, on light and dark, and also work in one colour for the tray
-- [ ] Use it for the window, the program file, the website and the README. Add
-      version details to the Windows program file
-- [ ] Add `LICENSE`, and collect the licenses of all dependencies into the
+- [x] **A new icon** that is flashy and fits the name: a magnifying glass whose
+      lens shows a ping line with one spike, in the teal and orange of the app
+- [ ] Use it for the window, the program file, the website and the README (done,
+      except the website, which is step 2). Add version details to the Windows
+      program file (done)
+- [x] Add `LICENSE`, and collect the licenses of all dependencies into the
       download, as most require that (`cargo-about`). Check them with `cargo-deny`
 - [ ] **CI for pull requests:** format, clippy and all tests on Linux and
       Windows. The UI tests need a software graphics driver on the runners. Tests
       that need the internet stay manual, as runners may block pings
-- [ ] Set from the start what is awkward to change later, as every package format
+- [x] Set from the start what is awkward to change later, as every package format
       builds on it:
-  - The app ID `nu.lani.Lagtective`
+  - The app ID `com.lani78.Lagtective` (done)
   - One pattern for download names, such as `lagtective-0.2.0-linux-x86_64.tar.gz`
-  - The version number in one place, `Cargo.toml`
-  - The icon in all sizes, a Linux desktop file and an app description
+    (done)
+  - The version number in one place, `Cargo.toml` (done)
+  - The icon in all sizes, a Linux desktop file and an app description (done)
 - [ ] **Release workflow:** pushing a tag `v0.2.0` tests, builds and creates a
       draft release on GitHub, to look at before publishing. With checksums
 - [ ] **Downloads:** a zip for Windows and a tar.gz for Linux, each with the app
       and the command-line tool. Built on the oldest supported Ubuntu, so that it
       runs on older systems too
-- [ ] Release notes in `CHANGELOG.md`, written for users. The workflow copies the
+- [x] Release notes in `CHANGELOG.md`, written for users. The workflow copies the
       section of the version to the release
-- [ ] README for users first: picture, download, what it answers. Move building
+- [x] README for users first: picture, download, what it answers. Move building
       from source further down
 - [ ] Make the repository public, as the last thing before the release. Read
       through the history first, as it becomes public too

@@ -1945,6 +1945,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "lagtective-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ctrlc",
+ "jiff",
+ "lagtective-core",
+]
+
+[[package]]
+name = "lagtective-core"
+version = "0.1.0"
+dependencies = [
+ "csv",
+ "jiff",
+ "libc",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "lagtective-gui"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui_kittest",
+ "image",
+ "jiff",
+ "lagtective-core",
+ "mundy",
+ "rfd",
+ "serde",
+ "winresource",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2812,40 +2847,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "ping-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "ctrlc",
- "jiff",
- "ping-core",
-]
-
-[[package]]
-name = "ping-core"
-version = "0.1.0"
-dependencies = [
- "csv",
- "jiff",
- "libc",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "ping-gui"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui_kittest",
- "image",
- "jiff",
- "mundy",
- "ping-core",
- "rfd",
- "serde",
-]
-
-[[package]]
 name = "piper"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3636,10 +3637,12 @@ version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
+ "indexmap",
  "serde_core",
  "serde_spanned",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -3672,6 +3675,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
@@ -4567,6 +4576,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

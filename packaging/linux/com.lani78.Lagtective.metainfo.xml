@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.lani78.Lagtective</id>
+  <name>Lagtective</name>
+  <summary>Find out where lag comes from, and prove it</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <developer id="com.lani78">
+    <name>Niklas Lagergren</name>
+  </developer>
+  <description>
+    <p>Lagtective tells whether lag comes from your own network, your internet
+    provider or beyond. It pings the routers on the way along with the host, and
+    shows which part added a delay or lost a ping.</p>
+  </description>
+  <launchable type="desktop-id">com.lani78.Lagtective.desktop</launchable>
+  <url type="homepage">https://apps.lani.nu/lagtective</url>
+  <url type="bugtracker">https://github.com/Lani/lagtective/issues</url>
+  <provides>
+    <binary>lagtective</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>
