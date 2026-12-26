@@ -32,7 +32,7 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
       program file (done)
 - [x] Add `LICENSE`, and collect the licenses of all dependencies into the
       download, as most require that (`cargo-about`). Check them with `cargo-deny`
-- [ ] **CI for pull requests:** format, clippy and all tests on Linux and
+- [x] **CI for pull requests:** format, clippy and all tests on Linux and
       Windows. The UI tests need a software graphics driver on the runners. Tests
       that need the internet stay manual, as runners may block pings
 - [x] Set from the start what is awkward to change later, as every package format
