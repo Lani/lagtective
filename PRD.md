@@ -157,6 +157,8 @@ ping-gui ──┘               └── windows.rs  iphlpapi.dll
 | AGPL-3.0 (not added yet) | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
 | Recordings will be saved by themselves, and removed after 30 days unless kept (not built yet) | People only know afterwards that they needed one. Until it is built, the app saves only when asked |
 | The website is apps.lani.nu/lagtective, on GitHub Pages | Free, and one subdomain serves all apps. A .com for each free app would add up |
+| Releases will be built by a workflow of our own (not built yet) | Formats can be added one at a time. `dist` builds neither deb, rpm nor Flatpak |
+| No Flatpak on Flathub for now | Flathub may reject apps with AI-generated code, and wants a history of releases first. Linux gets a tar.gz, and later deb and rpm |
 | `rust-toolchain.toml`, not `.prototools` | rustup picks the compiler and ignores `.prototools`; proto reads both |
 
 ## Known limits

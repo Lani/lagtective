@@ -36,6 +36,12 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 - [ ] **CI for pull requests:** format, clippy and all tests on Linux and
       Windows. The UI tests need a software graphics driver on the runners. Tests
       that need the internet stay manual, as runners may block pings
+- [ ] Set from the start what is awkward to change later, as every package format
+      builds on it:
+  - The app ID `nu.lani.Lagtective`
+  - One pattern for download names, such as `lagtective-0.2.0-linux-x86_64.tar.gz`
+  - The version number in one place, `Cargo.toml`
+  - The icon in all sizes, a Linux desktop file and an app description
 - [ ] **Release workflow:** pushing a tag `v0.2.0` tests, builds and creates a
       draft release on GitHub, to look at before publishing. With checksums
 - [ ] **Downloads:** a zip for Windows and a tar.gz for Linux, each with the app
@@ -48,8 +54,10 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 - [ ] Make the repository public, as the last thing before the release. Read
       through the history first, as it becomes public too
 
-A small workflow of our own is enough. [dist](https://github.com/axodotdev/cargo-dist)
-does this too and is maintained, but is worth it first with many formats.
+We write the release workflow ourselves, and add each package format as a step
+of its own when it is wanted (step 7).
+[dist](https://github.com/axodotdev/cargo-dist) would not save work, as it builds
+neither deb, rpm nor Flatpak.
 
 GitHub's normal runners are
 [free for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions);
@@ -221,7 +229,11 @@ one a game uses. Documentation should say how to find a nearby host instead.
 
 ## Step 7: Easier to install and trust (M)
 
-- [ ] Windows installer with a Start menu entry, then `winget`
+- [ ] Windows installer (MSI) with a Start menu entry, using
+      [cargo-wix](https://github.com/volks73/cargo-wix). Its upgrade code is made
+      once and never changed. Then `winget`, which points to the installer
+- [ ] Linux packages: deb with [cargo-deb](https://github.com/kornelski/cargo-deb)
+      and rpm with [cargo-generate-rpm](https://github.com/cat-in-136/cargo-generate-rpm)
 - [ ] **Signing for Windows.** Without it, SmartScreen warns about the download
   - [SignPath Foundation](https://signpath.org/terms): free for open source, and
     shown as the publisher. Apply once there are releases
@@ -229,7 +241,6 @@ one a game uses. Documentation should say how to find a nearby host instead.
     from $9.99 a month, but individuals only in the US and Canada
   - Either way, [warnings go away gradually](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
     as people install it
-- [ ] Linux: Flatpak on Flathub
 - [ ] Tell about new versions, but only if the user turned that on, as it contacts
       GitHub
 
@@ -243,6 +254,11 @@ one a game uses. Documentation should say how to find a nearby host instead.
 - [ ] Tips for each verdict: "before hop 1" → try a cable, move closer
 
 ## Not planned
+
+Flathub, for now. Its [rules](https://docs.flathub.org/docs/for-app-authors/requirements)
+let reviewers reject an app with AI-generated code, which this has much of, and
+want a history of releases and use first. The manifest would have to be written
+without AI.
 
 Signing logs or proving that they were not edited. A provider will compare a log
 with its own measurements rather than trust it as evidence.
