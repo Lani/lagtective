@@ -1213,9 +1213,15 @@ mod tests {
         assert_eq!(harness.state().pointed, pinned);
         click(&mut harness, away);
         assert_eq!(harness.state().pointed, None);
-        // Newer pings lie beyond the edge now, and cannot be pointed at there.
-        harness.get_by_label("Back to live").click();
+        // Back to live, which unpinning does by itself if hardly any time has
+        // passed. Then there is no button.
+        if let Some(button) = harness.query_by_label("Back to live") {
+            button.click();
+        }
         harness.run_steps(90);
+        assert!(!harness.state().graph.is_away());
+        // Newer pings lie beyond the edge after a drag, and cannot be pointed
+        // at there.
         harness.drag_at(pos2(300.0, 420.0));
         harness.run_steps(2);
         for i in 0..20 {
