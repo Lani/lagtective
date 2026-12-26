@@ -51,7 +51,7 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
       section of the version to the release
 - [x] README for users first: picture, download, what it answers. Move building
       from source further down
-- [ ] Make the repository public, as the last thing before the release. Read
+- [x] Make the repository public, as the last thing before the release. Read
       through the history first, as it becomes public too
 
 We write the release workflow ourselves, and add each package format as a step

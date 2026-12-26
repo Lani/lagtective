@@ -16,8 +16,9 @@ what is still open. Last updated 2026-12-25, at version 0.1.0.
 Lagtective shows whether a host answers, how fast, and how that changes over
 time. It is a command-line tool and a desktop app on top of one shared library. It runs on Linux and Windows without admin rights.
 
-The first version of both is done and works. There is no release yet. The
-current goal is a first public release, see [PLAN.md](PLAN.md).
+The first public release is
+[0.1.0](https://github.com/Lani/lagtective/releases/tag/v0.1.0), of December
+2026. What comes next is in [PLAN.md](PLAN.md).
 
 ## Requirements
 
