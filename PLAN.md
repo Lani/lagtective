@@ -23,7 +23,8 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 - [ ] Rename the project and the crates to Lagtective. The programs become
       `lagtective` for the app and `lagtective-cli`. Nothing has to keep working
       under the old names, as the project was private so far. Check trademarks
-      and app stores for the name first
+      and app stores for the name first. The repository on GitHub is already
+      `Lani/lagtective`
 - [ ] **A new icon** that is flashy and fits the name. First idea: a magnifying
       glass whose lens shows a ping line with one spike, in the teal and orange of
       the app. Make three sketches to choose from. It must be readable at 16
@@ -45,8 +46,7 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 - [ ] README for users first: picture, download, what it answers. Move building
       from source further down
 - [ ] Make the repository public, as the last thing before the release. Read
-      through the history first: the commits show the author's email address, which
-      cannot be taken back once public
+      through the history first, as it becomes public too
 
 A small workflow of our own is enough. [dist](https://github.com/axodotdev/cargo-dist)
 does this too and is maintained, but is worth it first with many formats.
