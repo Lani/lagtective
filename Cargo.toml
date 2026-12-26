@@ -11,3 +11,7 @@ description = "Find out where lag comes from, and prove it"
 repository = "https://github.com/Lani/lagtective"
 # Released as downloads, not on crates.io.
 publish = false
+
+[profile.release]
+# Debug symbols make the downloads much bigger.
+strip = true

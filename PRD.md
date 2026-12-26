@@ -5,7 +5,8 @@ what is still open. Last updated 2026-12-25, at version 0.1.0.
 
 | For | Read |
 |---|---|
-| Building, testing, command-line options | [README.md](README.md) |
+| Using it, command-line options | [README.md](README.md) |
+| Layout, building, testing | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | What to build next | [PLAN.md](PLAN.md) |
 | How the app looks, moves and words things | [crates/lagtective-gui/DESIGN.md](crates/lagtective-gui/DESIGN.md) |
 | Rules for coding agents | [CLAUDE.md](CLAUDE.md) |
@@ -13,8 +14,7 @@ what is still open. Last updated 2026-12-25, at version 0.1.0.
 ## Summary
 
 Lagtective shows whether a host answers, how fast, and how that changes over
-time. It is a proof of concept with a command-line tool and a desktop app on
-top of one shared library. It runs on Linux and Windows without admin rights.
+time. It is a command-line tool and a desktop app on top of one shared library. It runs on Linux and Windows without admin rights.
 
 The first version of both is done and works. There is no release yet. The
 current goal is a first public release, see [PLAN.md](PLAN.md).
@@ -239,4 +239,4 @@ whether lag is their own network or their provider, and to prove it.
 
 Update this file in the same change when a requirement is added or finished, a
 decision is reversed, or an open question is answered. Leave commands to the
-README and visual rules to DESIGN.md.
+DEVELOPMENT.md, and visual rules to DESIGN.md.

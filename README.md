@@ -1,19 +1,19 @@
 # Lagtective
 
-<img src="crates/lagtective-gui/assets/icon/lagtective.svg" alt="" width="96" align="right">
+<img src="https://raw.githubusercontent.com/Lani/lagtective/main/crates/lagtective-gui/assets/icon/lagtective.png" alt="" width="96" align="right">
 
 **Is it your own network, your internet provider, or the game?** Lagtective
 pings the routers on the way along with the host, and shows where a delay or a
 lost ping came from. It runs on Windows and Linux, and needs no admin or root
 rights.
 
-![The app, with a graph of the latency and a row of bars for each part of the way](docs/screenshot.png)
+![The app, with a graph of the latency and a row of bars for each part of the way](https://raw.githubusercontent.com/Lani/lagtective/main/docs/screenshot.png)
 
 ## Download
 
 Get the newest version from
-[Releases](https://github.com/Lani/lagtective/releases). There is none yet; until
-then, [build it from source](#building-from-source).
+[Releases](https://github.com/Lani/lagtective/releases/latest). Both downloads
+are for 64-bit Intel and AMD computers (x86_64).
 
 | System | File | |
 |---|---|---|
@@ -23,6 +23,26 @@ then, [build it from source](#building-from-source).
 `SHA256SUMS` lists their checksums. The programs are not signed yet, so Windows
 may warn before starting one. What is new is in the
 [release notes](CHANGELOG.md).
+
+### What Linux needs
+
+- glibc 2.35 or newer, as in Ubuntu 22.04 and later.
+- For the desktop app, Wayland or X11 and a graphics driver. A bare WSL install
+  has neither. On Fedora:
+
+  ```bash
+  sudo dnf install libwayland-client libxkbcommon libxkbcommon-x11 \
+    mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers libX11-xcb libXcursor libXi
+  ```
+
+- For the file dialogs, a desktop portal, which most desktops have.
+- Permission to ping without root, which most distributions give. If it says
+  that it is not allowed to open an ICMP socket, this allows it for everyone:
+
+  ```bash
+  echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/99-ping.conf
+  sudo sysctl --system
+  ```
 
 ## Desktop app
 
@@ -60,19 +80,11 @@ as in `lagtective example.com`, or give the file of a log to open it.
   field.
 - The theme follows the system unless you pick one, and so does reduced motion.
 
-The dialogs for files need a desktop portal on Linux, which most desktops have.
-
-On Linux it needs Wayland or X11 and a graphics driver. A bare WSL install has
-neither. On Fedora:
-
-```bash
-sudo dnf install libwayland-client libxkbcommon libxkbcommon-x11 \
-  mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers libX11-xcb libXcursor libXi
-```
-
 ## Command line
 
-`lagtective-cli` does the same without a window.
+`lagtective-cli` does the same without a window. It is in the same download:
+start it from a terminal in that folder, as `.\lagtective-cli` on Windows and
+`./lagtective-cli` on Linux.
 
 ```
 lagtective-cli [OPTIONS] <HOST>...
@@ -189,62 +201,9 @@ lines are mixed:
   as the delimiter and English as the locale. Do not save over the original:
   the result may no longer open here.
 
-## Building from source
+## Development
 
-It sends ICMP echo requests itself, without running the system `ping` command:
-through unprivileged ICMP datagram sockets on Linux, and the ICMP helper API
-(`iphlpapi.dll`) on Windows.
-
-```bash
-cargo run --release -p lagtective-gui
-```
-
-Use `--release`: a debug build is noticeably less smooth.
-
-The Rust version is pinned in `rust-toolchain.toml`, which both rustup and
-[proto](https://moonrepo.dev/proto) read.
-
-### Linux (including WSL)
-
-```bash
-cargo test
-cargo run -p lagtective-cli -- -c 3 1.1.1.1
-```
-
-Your group must be within the range in `net.ipv4.ping_group_range`
-(check with `sysctl net.ipv4.ping_group_range`).
-
-### Windows (PowerShell)
-
-Building needs the Visual Studio Build Tools with the "Desktop development with
-C++" workload, which provides the MSVC linker.
-
-```powershell
-cargo test
-cargo run -p lagtective-cli -- -c 3 1.1.1.1
-```
-
-### Windows, building from a WSL checkout
-
-There is no need to copy the project. Change to its network path (run
-`wslpath -w .` in WSL to get it) and keep the build output on the Windows disk:
-
-```powershell
-cd \\wsl.localhost\<distro>\home\<user>\code\ping-tool
-$env:CARGO_TARGET_DIR = "$env:TEMP\lagtective-target"
-```
-
-Then run the `cargo` commands above.
-
-## Layout
-
-- `crates/lagtective-core`: the library, shared by any front end
-- `crates/lagtective-cli`: the command-line tool, `lagtective-cli`
-- `crates/lagtective-gui`: the desktop app, `lagtective`
-
-New to the project? [PRD.md](PRD.md) covers what it is for, what is done, why it
-was built this way and what is still open. [PLAN.md](PLAN.md) lists what comes
-next.
+To build it yourself or to work on it, see [DEVELOPMENT.md](https://github.com/Lani/lagtective/blob/main/DEVELOPMENT.md).
 
 ## License
 
@@ -256,5 +215,5 @@ and share it. Whoever passes on a changed version, or lets others use one over a
 network, has to share its source under the same license.
 
 The app embeds a modified copy of Google Sans Flex (fewer axes, fixed-width
-digits) under the [SIL Open Font License](crates/lagtective-gui/assets/GoogleSansFlex-OFL.txt).
+digits) under the [SIL Open Font License](https://github.com/Lani/lagtective/blob/main/crates/lagtective-gui/assets/GoogleSansFlex-OFL.txt).
 Downloads come with the licenses of all the software that is in them.

@@ -42,9 +42,9 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
     (done)
   - The version number in one place, `Cargo.toml` (done)
   - The icon in all sizes, a Linux desktop file and an app description (done)
-- [ ] **Release workflow:** pushing a tag `v0.2.0` tests, builds and creates a
+- [x] **Release workflow:** pushing a tag `v0.2.0` tests, builds and creates a
       draft release on GitHub, to look at before publishing. With checksums
-- [ ] **Downloads:** a zip for Windows and a tar.gz for Linux, each with the app
+- [x] **Downloads:** a zip for Windows and a tar.gz for Linux, each with the app
       and the command-line tool. Built on the oldest supported Ubuntu, so that it
       runs on older systems too
 - [x] Release notes in `CHANGELOG.md`, written for users. The workflow copies the

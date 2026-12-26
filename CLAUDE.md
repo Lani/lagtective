@@ -1,7 +1,8 @@
 # Lagtective
 
-Proof of concept cross-platform ping tool (Rust). See @README.md for layout,
-usage and how to test.
+Cross-platform ping tool (Rust) that shows where lag comes from. See
+@README.md for usage and @DEVELOPMENT.md for layout, building and testing. README.md is for users only;
+anything about developing goes in DEVELOPMENT.md.
 
 Before planning or adding a feature, read [PRD.md](PRD.md): requirements and their
 status, what was left out, past decisions with reasons, and known limits. Update
