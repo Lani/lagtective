@@ -23,6 +23,8 @@ pub struct Palette {
     pub ink: Color32,
     pub muted: Color32,
     pub shadow: Color32,
+    /// Over the window while a dialog is open.
+    pub dim: Color32,
     /// Latency colours, from fast to slow. See [`Palette::latency`].
     scale: [Color32; 4],
     /// A delay that is longer than usual: bars, and text about it.
@@ -42,6 +44,7 @@ const LIGHT: Palette = Palette {
     ink: Color32::from_rgb(0x0F, 0x18, 0x1B),
     muted: Color32::from_rgb(0x56, 0x64, 0x6A),
     shadow: Color32::from_rgba_premultiplied(2, 5, 6, 26),
+    dim: Color32::from_rgba_premultiplied(4, 7, 8, 82),
     scale: [
         Color32::from_rgb(0x00, 0x8A, 0x83),
         Color32::from_rgb(0x6F, 0x8A, 0x12),
@@ -63,6 +66,7 @@ const DARK: Palette = Palette {
     ink: Color32::from_rgb(0xEC, 0xF3, 0xF4),
     muted: Color32::from_rgb(0x93, 0xA3, 0xA9),
     shadow: Color32::from_rgba_premultiplied(0, 0, 0, 90),
+    dim: Color32::from_rgba_premultiplied(0, 0, 0, 120),
     scale: [
         Color32::from_rgb(0x41, 0xDF, 0xCF),
         Color32::from_rgb(0xC5, 0xDC, 0x55),
@@ -92,6 +96,7 @@ impl Palette {
             ink: mix(l.ink, d.ink),
             muted: mix(l.muted, d.muted),
             shadow: mix(l.shadow, d.shadow),
+            dim: mix(l.dim, d.dim),
             scale: std::array::from_fn(|i| mix(l.scale[i], d.scale[i])),
             slow: mix(l.slow, d.slow),
             slow_text: mix(l.slow_text, d.slow_text),
@@ -161,8 +166,15 @@ pub fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("display".into()))
 }
 
-/// Google Sans Flex, one variable font set in three voices. Its digits all
-/// have the same width, so numbers do not jitter as they change.
+/// The name in the logo of Apps by Lani, or the words before it.
+pub fn logo(size: f32, name: bool) -> FontId {
+    let family = if name { "logo name" } else { "logo" };
+    FontId::new(size, FontFamily::Name(family.into()))
+}
+
+/// Google Sans Flex, one variable font set in three voices, and those of the
+/// logo. Its digits all have the same width, so numbers do not jitter as they
+/// change.
 pub fn install_fonts(ctx: &egui::Context) {
     static FONT: &[u8] = include_bytes!("../assets/GoogleSansFlex-tabular.ttf");
     let voice = |weight: f32, optical_size: f32, roundness: f32| {
@@ -188,6 +200,16 @@ pub fn install_fonts(ctx: &egui::Context) {
             "display",
             FontFamily::Name("display".into()),
             voice(520.0, 144.0, 100.0),
+        ),
+        (
+            "logo",
+            FontFamily::Name("logo".into()),
+            voice(380.0, 24.0, 0.0),
+        ),
+        (
+            "logo name",
+            FontFamily::Name("logo name".into()),
+            voice(520.0, 24.0, 0.0),
         ),
     ] {
         fonts.font_data.insert(name.to_owned(), data);

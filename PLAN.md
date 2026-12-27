@@ -105,19 +105,19 @@ the app: a feature is finished when the manual describes it.
 
 ## Step 3: Easier to start, settings and about (M)
 
-- [ ] **Several hosts:** change the hint in the field to "Hosts or IP addresses",
+- [x] **Several hosts:** change the hint in the field to "Hosts or IP addresses",
       which is shorter than today, and make `1.1.1.1  8.8.8.8` the first
       suggestion below it. An example teaches this better than a longer text,
       which would be cut off in small windows
-- [ ] **Remove a recent host:** a cross at the right of the entry when it is
+- [x] **Remove a recent host:** a cross at the right of the entry when it is
       pointed at or has the focus, and the Delete key. The entry keeps its size,
       and the others close the gap. The built-in suggestions have no cross
-- [ ] **Settings**, the first dialog, behind a gear next to the theme switch:
+- [x] **Settings**, the first dialog, behind a gear next to the theme switch:
   - Interval, timeout, packet size, TTL, IPv4 or IPv6, stop after a number of
     pings, and whether to look for routers, as in the command line
   - Later also the shortcut, game mode and where recordings are kept
   - Changes apply to the next start. One button restores the defaults
-- [ ] **About**, opened from the settings: icon, version, links to the website, the
+- [x] **About**, opened from the settings: icon, version, links to the website, the
       source, the release notes and the licenses, and the "Apps by Lani" logo.
       The AGPL wants the copyright, the license and where to get the source shown
   - At the bottom: "Made with Claude & (sign of the horns)". "Claude" is text and
@@ -129,7 +129,7 @@ the app: a feature is finished when the manual describes it.
     [need approval](https://www.anthropic.com/legal/trademark-guidelines)
   - No splash screen: the app starts at once, and it would only be in the way.
     The logo fits there in an app that needs time to load
-- [ ] The app assumes one ping per second in a few places, such as what counts as
+- [x] The app assumes one ping per second in a few places, such as what counts as
       a recent outage. Take the interval from the session there
 
 ## Step 4: Game mode and "I had lag now" (L)

@@ -1,7 +1,7 @@
 # Lagtective: product requirements and status
 
 What the product is for, what has been built, why it was built that way, and
-what is still open. Last updated 2026-12-25, at version 0.1.0.
+what is still open. Last updated 2026-12-27, after version 0.1.0.
 
 | For | Read |
 |---|---|
@@ -73,14 +73,17 @@ easy to understand, and never make the user wait for an animation.
 | Say in words where each outage was | Done |
 | Show any host or router in the graph and the log by clicking its name | Done |
 | Open a log, with the graph, the totals and a summary of the outages | Done |
+| Set what the command line can: interval, timeout, size, TTL, IP version, count, and whether to look for routers | Done |
+| Settings are remembered, apply to the next start, and can be restored | Done |
+| Show by example that several hosts can be pinged | Done |
+| Remove a recent host | Done |
+| Show the version, the copyright, the license and where to get the source | Done |
 
 ## Not included
 
 These were left out to keep the first version small. None has been ruled out,
 so check with the owner before building one.
 
-- Settings in the app. It always sends 56 bytes once a second and waits one
-  second for each reply; only the command line can change this.
 - Saving without being asked. Closing the app or starting a new ping discards
   results that were not saved.
 - A list of outages in the app. It shows how many there were and the longest; the
@@ -150,6 +153,13 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | Controls drawn by the app itself | Stock egui controls look like a developer tool |
 | Direct3D 12 on Windows | Vulkan, which would be picked first, crashed inside Intel's driver. Set `WGPU_BACKEND` to try another |
 | `mundy` for system preferences | egui does not report the theme on Linux, or reduced motion everywhere |
+| Settings are a dialog, and apply to the next start | They are rarely needed, and there is no room for them in the window. Results with different settings in one graph would be hard to compare |
+| Settings have to be saved, instead of taking effect while typing | Half a number is a number too, and one can change one's mind |
+| The core checks the settings for both front ends | The same limits everywhere, and one place to change them |
+| A comma is a decimal separator too | Half of Europe types 0,5. Nothing here needs a separator for thousands |
+| With a count, the routers stop at the same ping as the hosts | Their last results would otherwise be missing, just when the run is looked at |
+| The example of two hosts is always the first suggestion | It teaches that several can be given, which a longer hint in the field would not |
+| The logo and the horns are drawn from the SVG files as shapes and text | They stay sharp at any scale and follow the theme. A library for SVG would be much larger than the 200 lines this takes |
 | Google Sans Flex, embedded and modified | Looks the same on every system, and digits of equal width do not jitter |
 | MSVC only on Windows | Supporting the GNU toolchain held dependencies back on old versions |
 | Latest stable Rust and dependencies | The project is new and has no older platform to support |
@@ -177,8 +187,10 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - Each router and host gets a ping of its own, a moment apart. So a single spike
   can be placed wrongly, for example when it only hit one of them. The app says
   so in a tooltip.
-- A connection that gets slow and stays that way counts as usual after a few
-  minutes.
+- A connection that gets slow and stays that way counts as usual after about 150
+  pings, which is a few minutes with one per second.
+- The rows of the routers start at the next ping after they are found. With a
+  long interval that takes a while.
 - The app reports an outage at the second lost ping, but names its place only
   about 6 seconds after it began, as a late reply can still come until then.
 - With several hosts, the command line keeps every result in memory until the
@@ -190,8 +202,8 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - If writing a log fails, for example because the disk is full, it is reported
   and not tried again.
 - A probe that is under way when the computer goes to sleep may count as lost.
-- A host name is looked up once, at the start. The first address is used, and
-  the app has no way to choose between IPv4 and IPv6.
+- A host name is looked up once, at the start. The first address is used that has
+  the IP version that was asked for.
 - Windows does not report the reply TTL over IPv6.
 - The app keeps every result of every target in memory until the next start.
 - The app used about 15% of one core and 320 MB of memory in a release build on
@@ -208,8 +220,9 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 Automated tests cover the schedule and what counts as lost on a simulated
 network, the statistics, real pings over loopback, reading a host from pasted
 text, writing, continuing and reading logs, finding outages and their place, where delays
-were added, the table of the command line, and the app's screens
-at several window sizes and in both themes. They must be run on Linux and Windows
+were added, the table of the command line, the limits of the settings, and the
+app's screens and dialogs at several window sizes, in both themes and by
+keyboard. They must be run on Linux and Windows
 separately.
 
 Timeouts, expired TTLs, unreachable hosts reported by a router, unknown host
@@ -223,7 +236,7 @@ program, a closed pipe and SIGTERM on Linux, and late replies on both systems.
 The place of an outage was tried on a simulated network with three routers on
 Linux, by stopping the traffic at each one, at one host, and by letting a router
 ignore pings. Finding the routers was tried on both systems on a real connection.
-The app has a test for that too, which only runs when asked, as it needs internet:
+The app has tests for that too, which only run when asked, as they need internet:
 `cargo test -p lagtective-gui -- --ignored`.
 
 Not checked:
@@ -232,6 +245,8 @@ Not checked:
 - IPv6 beyond loopback, including finding routers, because the development machine has no IPv6 connection.
 - Ctrl+C in the command-line tool on Windows.
 - The app's file dialogs, and dropping a file on the window.
+- Opening a link from the app in a real browser. Tests only check the address.
+- The dialogs with a screen reader. Tests check their roles and names.
 - A log across real sleep. Tests only imitate it.
 - Opening a log in Excel.
 

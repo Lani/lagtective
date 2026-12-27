@@ -32,6 +32,7 @@ colour has a light and a dark value, and the palette fades between them.
 | `raised` | What floats above it: host field, log, tooltips, dialogs |
 | `tonal` | Quiet button fills, switch tracks, highlighted rows |
 | `thumb` | The movable part of a switch |
+| `dim` | Over the window while a dialog is open |
 | `hairline` | 1 pt borders and grid lines |
 | `ink` | Main text, the primary button's fill, focus |
 | `muted` | Labels, times, units, icons that are not selected, pings that were not sent |
@@ -68,6 +69,9 @@ One variable font, Google Sans Flex, in three voices:
 | 17–18 | Host field, panel titles, stat values |
 | 28 and up | `display` only |
 
+The logo of Apps by Lani has two weights of its own, `theme::logo`. Use them for
+nothing else.
+
 Digits all have the same width, so changing numbers do not jitter. Line up text
 of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
 
@@ -83,9 +87,9 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
   blur 4 for thumbs; 4, 16–20 for tooltips and the field; 6, 28 for panels.
 - No cards around things that already stand apart. No decorative gradients; the
   shading below the graph line is data.
-- The folder button that opens a log sits left of the theme switch. Below 500
-  wide it is only on the start screen; Ctrl+O and dropping a file work
-  everywhere.
+- The gear for the settings sits left of the theme switch, and the folder that
+  opens a log left of that. Below 500 wide they are only on the start screen;
+  Ctrl+comma, Ctrl+O and dropping a file work everywhere.
 - The smallest window is 420 × 660. Below 860 wide the log moves under the
   graph, and when the area next to it is below 640 the totals move under the
   large number.
@@ -114,6 +118,9 @@ out in [src/stretches.rs](src/stretches.rs).
   name shows that target.
 - Rows are 24 to 38 high and take at most half of the height. If the graph would
   get less than 100, there are none; the text under the large number remains.
+- How wide a mark is and when there is room for a cross or a dot depends on the
+  points per ping, not per second. With a long interval the graph starts zoomed
+  out, so that at least 10 pings fit.
 - They open with `SMOOTH` once the routers are found. The graph makes room.
 
 ## Looking at a moment
@@ -172,21 +179,36 @@ Drawings that are shared with the website, in [assets/brand](assets/brand):
 
 - `apps-by-lani-light.svg`, `-dark.svg` and `-mono.svg`: the logo of all apps
   by Lani, a handwritten l and the name. For light and dark backgrounds, and in
-  one colour. It stays in the background.
+  one colour. It stays in the background: 18 high in the app.
 - `horns.svg`: the sign of the horns, solid, for "Made with Claude &". It is
   heavier than the other icons, as it sits in a line of text and is small there.
+
+[src/brand.rs](src/brand.rs) reads the shapes from these files and draws them in
+the colours of the theme, so a change to a file shows in the app. It only knows
+the few SVG commands that they use. The words of the logo are set in the font of
+the app, in the same weights, and are not read from the file.
 
 ## Controls
 
 Reuse these from [src/widgets.rs](src/widgets.rs) before making a new one:
 
-- `TextButton`: every secondary action with a label, and suggestions.
+- `TextButton`: every action with a label. `Kind::Main` is the main button of a
+  dialog, and `Kind::Link` opens a web page, with the address as its tooltip.
+- `Suggestion`: hosts to start with. A recent one has a cross at its right end
+  while it is pointed at or has the focus. The text moves aside for it, so that
+  the size stays the same, and Delete does the same as the cross.
+- `Field`: a number with its unit, in a dialog. Typing replaces what is in it when
+  it gets the focus by keyboard.
+- `Link`: a word or an icon in a line of text that opens a web page. Underlined,
+  and `muted` like the text around it.
 - `IconButton`: actions whose icon is enough, such as open, copy and save. Always
   with a tooltip. Its `Surface` is `Hover` in a panel header, `Tonal` next to
   other controls such as the spike buttons, and `Floating` for "Back to newest", which is there whenever the log
   is not at the top, whatever moved it. Set `disabled` if there is nothing to do.
-- `Segmented`: a choice between two to four options, as text or icons.
-- `RunButton`: Start and Stop. The only filled `ink` button; one per screen.
+- `Segmented`: a choice between two to four options, as text or icons. Also for On
+  and Off. Use `Segment::Named` if the text means nothing by itself.
+- `RunButton`: Start and Stop. The only filled `ink` button of a screen; a dialog
+  can have one of its own.
 - `RollingText`: the large latency. Too lively for small text.
 
 All icons live in [src/icons.rs](src/icons.rs). They are drawn with 1.5 pt
@@ -213,23 +235,47 @@ icon spread once per reply, like the echo in the graph it goes back to.
 
 ## Dialogs and messages
 
-To pick a file, use the system's own dialog, on a thread of its own. There are no
-other dialogs yet. These rules are for the first one, and have not been tried in
-practice.
-
 - First try without: report problems next to their cause, confirm in place (the
   copy icon becomes a tick), and offer undo instead of asking "Are you sure?".
 - Use a dialog only when the user must decide something before going on, or to
   gather settings that do not fit in the window.
-- Build on `egui::Modal`, which blocks what is behind it and handles Esc. Give
-  it a frame like the log: `raised`, hairline, radius 22, panel shadow, 20
-  padding. Dim the background with a neutral, not a blur.
-- Title in `strong` 17, text in `text` 14–15, at most about 440 wide.
-- Buttons at the bottom right, the main one last. The main one is filled `ink`,
-  the others are `TextButton`s. Enter confirms and Esc cancels.
+- To pick a file, use the system's own dialog, on a thread of its own.
+
+All others share one frame, [src/dialog.rs](src/dialog.rs), built on
+`egui::Modal`. It holds one page at a time, such as the settings and About. Never
+put a dialog on top of another: go to a page and back.
+
+- **Frame:** like the log, with `raised`, hairline, radius 22, panel shadow and 20
+  padding. 440 wide, or what a small window leaves with 20 at each side. If the
+  window is too low it scrolls. The window behind is covered with `dim`.
+- **Heading:** `strong` 17 in a line of 30, with a button to another page at the
+  right. Text is `text` 13–14.
+- **Rows of settings** are 52 high: the name in `strong` 14, a few words about it
+  in `text` 12.5 `muted`, and the control at the right, 36 high.
+- **Problems** take the place of those few words, in `lost`, so nothing moves. The
+  border of the field gets the same colour. They show when the user leaves the
+  field or tries to save, not while the first digits are typed.
+- **Buttons** are 38 high at the bottom right, the main one last and filled `ink`.
+  At the left there is room for one that is about the whole page, such as
+  "Restore defaults". Do not grey out the main button: if something is wrong,
+  using it goes to the field.
+- Nothing changes until it is saved. Say when it takes effect.
 - Destructive buttons are not red; name the action instead ("Clear log").
-- Fade in and rise about 12 pt with `SNAPPY`. It takes input from the first
-  frame.
+
+**Keyboard and focus:**
+
+- The first field has the focus, with its contents selected.
+- Tab stays in the dialog, and the shortcuts of the window are off.
+- Enter saves from a field or if nothing has the focus. On a button it does what
+  the button says.
+- Esc goes back one page, and closes the first one without saving. A click beside
+  the dialog closes it too, but not if that would lose changes.
+- Afterwards the focus returns to where it was, or to the host field on the start
+  screen.
+
+**Motion:** it fades in and rises 12 with `SNAPPY`, and goes the same way. Another
+page fades in while the height follows. It takes input at once, and what is on its
+way out takes none.
 
 ## Words
 
