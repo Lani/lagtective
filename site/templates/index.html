@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Lagtective: find out where lag comes from{% endblock %}
+{% block main %}
+<section class="hero wide">
+  <h1>Is it your network, your provider or&nbsp;the&nbsp;game?</h1>
+  <p class="lead">Lagtective pings the routers on the way along with the host, and shows
+    where a delay or a lost ping came from.</p>
+  {{ <get newest /> }}
+  <p class="note">Version {{ newest.version }}, free and open source. Needs no admin or root rights.
+    <a href="{{ get_url(path="@/download.md") }}">Checksums and requirements</a></p>
+</section>
+
+{#- The film for those who are fine with motion, a still picture for the others. #}
+<figure class="film wide">
+  <video autoplay muted loop playsinline controls width="1680" height="1080" aria-label="The app while it pings two hosts. A spike of 55.8 ms arrives. Pointing at it shows: +44 ms between hop 1 and hop 2. A button goes to earlier spikes, and most of them come from the same place.">
+    <source src="{{ get_url(path="pictures/film-narrow-dark.mp4") }}" type="video/mp4" media="(max-width: 600px) and (prefers-color-scheme: dark)">
+    <source src="{{ get_url(path="pictures/film-narrow-light.mp4") }}" type="video/mp4" media="(max-width: 600px)">
+    <source src="{{ get_url(path="pictures/film-dark.mp4") }}" type="video/mp4" media="(prefers-color-scheme: dark)">
+    <source src="{{ get_url(path="pictures/film-light.mp4") }}" type="video/mp4">
+  </video>
+  <picture class="still">
+    <source srcset="{{ get_url(path="pictures/moment-narrow-dark.webp") }}" media="(max-width: 600px) and (prefers-color-scheme: dark)" width="940" height="1600">
+    <source srcset="{{ get_url(path="pictures/moment-narrow-light.webp") }}" media="(max-width: 600px)" width="940" height="1600">
+    <source srcset="{{ get_url(path="pictures/moment-dark.webp") }}" media="(prefers-color-scheme: dark)">
+    <img src="{{ get_url(path="pictures/moment-light.webp") }}" alt="The app with a spike of 55.8 ms picked. It says: +44 ms between hop 1 and hop 2." width="2240" height="1440" loading="lazy">
+  </picture>
+</figure>
+
+<section class="wide">
+  <h2>The orange bar is where the delay came from</h2>
+  <p class="text">Below the graph is a row for each part of the way. The nearest routers,
+    called hops, are found by themselves. When a ping is slower than usual, the part that
+    slowed it down turns orange.</p>
+  <div class="cases">
+    <section>
+      {{ <way slow={0} says="Rows for each part of the way. The orange bar is in the first one, to hop 1." /> }}
+      <h3>Your own network</h3>
+      <p>The delay is there before hop 1, which is usually your own router. Try a cable
+        instead of Wi-Fi, and see what else is using the connection.</p>
+    </section>
+    <section>
+      {{ <way slow={1} says="Rows for each part of the way. The orange bar is in the second one, from hop 1 to hop 2." /> }}
+      <h3>Your provider</h3>
+      <p>Hop 1 answered in time, and hop 2 did not. The last hop that is shown is usually
+        the first router of your internet provider.</p>
+    </section>
+    <section>
+      {{ <way slow={3} says="Rows for each part of the way. The orange bar is in the last one, on to the game." /> }}
+      <h3>The game, or the way to it</h3>
+      <p>Everything near you was fast, and so was another host. Then the cause is further
+        away, and nothing you can fix at home.</p>
+    </section>
+  </div>
+  <p class="text">One spike is only a hint, as each router and host gets a ping of its own. Look for a
+    place that keeps coming back. The manual shows <a href="{{ get_url(path="@/manual/reading.md") }}">how
+    to read the graph and the rows</a>.</p>
+</section>
+
+<section class="wide">
+  <h2>Keep a log of what happened</h2>
+  <p class="text">Save the pings to a file, and it grows while you play or work. Open it later to
+    see when each outage was, how long it lasted and where it was. It is a plain CSV file, so
+    support staff can open it in a spreadsheet.</p>
+  {{ <shot name="log" narrow="log-part" alt="An opened log of an evening: 2.0 % lost, two outages, the longest 2 min 10 s. One of them was between hop 1 and hop 2, the other beyond hop 2." /> }}
+</section>
+
+<section class="wide">
+  <h2>Nothing is collected about you</h2>
+  <p class="text">There is no account and no telemetry, and this website has no cookies or trackers.
+    See <a href="{{ get_url(path="@/privacy.md") }}">privacy</a>. The
+    <a href="{{ config.extra.repository }}">source code</a> is open, under the AGPL 3.0.</p>
+</section>
+{% endblock %}

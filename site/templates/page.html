@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · Lagtective{% endblock %}
+{% block description %}{{ page.description or config.description }}{% endblock %}
+{% block main %}
+<article class="prose">
+  <h1>{{ page.title }}</h1>
+  {% block before %}{% endblock %}
+  {{ page.content | safe }}
+  {% block after %}{% endblock %}
+</article>
+{% endblock %}

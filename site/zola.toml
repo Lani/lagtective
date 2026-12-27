@@ -1,0 +1,19 @@
+# The website, see DEVELOPMENT.md. Run prepare.py before Zola.
+base_url = "https://apps.lani78.com/lagtective"
+title = "Lagtective"
+description = "Find out whether lag comes from your own network, your internet provider or the game. Free, for Windows and Linux."
+default_language = "en"
+compile_sass = false
+generate_feeds = false
+generate_robots_txt = false
+
+[markdown]
+smart_punctuation = true
+insert_anchor_links = "none"
+external_links_no_referrer = false
+
+[slugify]
+paths = "on"
+
+[extra]
+repository = "https://github.com/Lani/lagtective"

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Page not found · Lagtective{% endblock %}
+{% block main %}
+<article class="prose">
+  <h1>This page does not exist</h1>
+  <p>The address may have changed. Go to the <a href="{{ get_url(path="@/_index.md") }}">start page</a>
+    or the <a href="{{ get_url(path="@/manual/_index.md") }}">manual</a>.</p>
+</article>
+{% endblock %}

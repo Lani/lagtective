@@ -1,1 +1,6 @@
 /target
+/site/public
+# Made by site/prepare.py
+/site/data
+/site/static/licenses
+/site/static/shared

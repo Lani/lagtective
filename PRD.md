@@ -1,12 +1,12 @@
 # Lagtective: product requirements and status
 
 What the product is for, what has been built, why it was built that way, and
-what is still open. Last updated 2026-12-25, at version 0.1.0.
+what is still open. Last updated 2026-12-27, at version 0.1.0.
 
 | For | Read |
 |---|---|
 | Using it, command-line options | [README.md](README.md) |
-| Layout, building, testing | [DEVELOPMENT.md](DEVELOPMENT.md) |
+| Layout, building, testing, the website | [DEVELOPMENT.md](DEVELOPMENT.md) |
 | What to build next | [PLAN.md](PLAN.md) |
 | How the app looks, moves and words things | [crates/lagtective-gui/DESIGN.md](crates/lagtective-gui/DESIGN.md) |
 | Rules for coding agents | [CLAUDE.md](CLAUDE.md) |
@@ -73,6 +73,19 @@ easy to understand, and never make the user wait for an animation.
 | Say in words where each outage was | Done |
 | Show any host or router in the graph and the log by clicking its name | Done |
 | Open a log, with the graph, the totals and a summary of the outages | Done |
+
+### Website ([apps.lani78.com/lagtective](https://apps.lani78.com/lagtective/))
+
+| Requirement | Status |
+|---|---|
+| Start page that says what the app answers, with a film of it and the downloads | Done |
+| Downloads with checksums and older versions, taken from the releases | Done |
+| Release notes, licenses and privacy | Done |
+| Manual for what is released | Done |
+| Light and dark, readable on a phone and without JavaScript | Done |
+| No cookies or trackers, and nothing loaded from other sites | Done |
+| Published by itself on a change to `main` and on a release | Built; needs GitHub Pages to be turned on |
+| Knowledge base | Not started |
 
 ## Not included
 
@@ -157,6 +170,12 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | AGPL-3.0 | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
 | Recordings will be saved by themselves, and removed after 30 days unless kept (not built yet) | People only know afterwards that they needed one. Until it is built, the app saves only when asked |
 | The website is apps.lani78.com/lagtective, on GitHub Pages | Free, and one subdomain serves all apps. A .com for each free app would add up |
+| The website is made with Zola from `site/`, in this repository | One program without dependencies, and the manual changes together with the app |
+| Releases, checksums, licenses and drawings are collected when the website is built | Nothing is written twice, and the pages need no JavaScript to show them |
+| The website leaves out what `CHANGELOG.md` says about versions that are not released | It describes what people can download |
+| A release starts the website workflow again on `main`, instead of publishing from its tag | GitHub only lets the default branch publish, unless a setting is changed |
+| A content security policy on every page allows only files of the site itself | A tracker or font from elsewhere would not load, even if one got in by mistake |
+| The film on the website is a video of the real app with invented pings | An animated image is larger and cannot be paused. No real addresses are shown |
 | Releases are built by a workflow of our own, when a version tag is pushed | Formats can be added one at a time. `dist` builds neither deb, rpm nor Flatpak |
 | No Flatpak on Flathub for now | Flathub may reject apps with AI-generated code, and wants a history of releases first. Linux gets a tar.gz, and later deb and rpm |
 | `rust-toolchain.toml`, not `.prototools` | rustup picks the compiler and ignores `.prototools`; proto reads both |
@@ -203,6 +222,12 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
   the libraries we use still require. Once they move to zbus 6, update and remove
   the exception in `deny.toml`.
 
+- The Windows programs need `VCRUNTIME140.dll` from Microsoft's Visual C++
+  Redistributable. Many computers have it, but a fresh Windows does not, so they
+  should fail to start there (seen in what 0.1.0 links to, not tried). The website
+  says what to do. Linking it into the programs (`-C target-feature=+crt-static`)
+  would solve it.
+
 ## How well it is tested
 
 Automated tests cover the schedule and what counts as lost on a simulated
@@ -234,6 +259,9 @@ Not checked:
 - The app's file dialogs, and dropping a file on the window.
 - A log across real sleep. Tests only imitate it.
 - Opening a log in Excel.
+- The website in Firefox, Safari and with a screen reader. It was looked at in
+  Chromium, in both themes and at the width of a phone, also without JavaScript
+  and with reduced motion.
 
 ## Open questions for the owner
 

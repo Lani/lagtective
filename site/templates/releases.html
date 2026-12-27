@@ -1,0 +1,10 @@
+{% extends "page.html" %}
+{% block after %}
+{%- for release in releases %}
+<section class="release">
+  <h2 id="v{{ release.version }}">{{ release.version }} <span>{{ release.date | date(format="%-d %B %Y") }}</span></h2>
+  {{ release.notes | markdown | safe }}
+  <p><a href="{{ release.url }}">This version on GitHub</a></p>
+</section>
+{%- endfor %}
+{% endblock %}

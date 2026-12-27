@@ -1,0 +1,35 @@
+{% extends "page.html" %}
+{% block before %}
+<p class="lead">Version {{ newest.version }}, released {{ newest.date | date(format="%-d %B %Y") }}. See
+  <a href="{{ get_url(path="@/releases.md") }}">what is new</a>.</p>
+{{ <get newest /> }}
+{% endblock %}
+{% block after %}
+<h2 id="checksums">Files and checksums</h2>
+<p>These are the SHA-256 checksums, which are also in <a href="{{ newest.sums }}">SHA256SUMS</a>.</p>
+<dl class="files">
+  {%- for file in newest.files %}
+  <dt><a href="{{ file.url }}">{{ file.name }}</a> <span>{{ file.size }}</span></dt>
+  <dd><code>{{ file.sha256 }}</code></dd>
+  {%- endfor %}
+</dl>
+<p>To check a file, compare its checksum with what this prints:</p>
+<pre><code># Windows, in PowerShell
+Get-FileHash {{ newest.windows.name }}
+
+# Linux
+sha256sum {{ newest.linux.name }}</code></pre>
+
+<h2 id="older">Older versions</h2>
+{% if releases | length > 1 -%}
+<dl class="files">
+  {%- for release in releases[1:] %}
+  <dt>{{ release.version }} <span>{{ release.date | date(format="%-d %B %Y") }}</span></dt>
+  <dd>{% for file in release.files %}<a href="{{ file.url }}">{{ file.name }}</a>
+    <span>{{ file.size }}</span><br><code>{{ file.sha256 }}</code><br>{% endfor %}</dd>
+  {%- endfor %}
+</dl>
+{%- else -%}
+<p>There are none yet.</p>
+{%- endif %}
+{% endblock %}

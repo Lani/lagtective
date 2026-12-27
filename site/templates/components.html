@@ -1,0 +1,62 @@
+{#- A picture of the app, in the theme of the page. `narrow` is the one for
+    phones, where a whole window would be too small to read. -#}
+{% component shot(name: string, alt: string, narrow: string = "") %}
+{%- set light = "pictures/" ~ name ~ "-light.webp" -%}
+{%- set size = get_image_metadata(path=light) -%}
+<a class="shot" href="{{ get_url(path=light) }}"><picture>
+{%- if narrow %}
+{%- set small = get_image_metadata(path="pictures/" ~ narrow ~ "-light.webp") %}
+<source srcset="{{ get_url(path="pictures/" ~ narrow ~ "-dark.webp") }}" media="(max-width: 600px) and (prefers-color-scheme: dark)" width="{{ small.width }}" height="{{ small.height }}">
+<source srcset="{{ get_url(path="pictures/" ~ narrow ~ "-light.webp") }}" media="(max-width: 600px)" width="{{ small.width }}" height="{{ small.height }}">
+{%- endif %}
+<source srcset="{{ get_url(path="pictures/" ~ name ~ "-dark.webp") }}" media="(prefers-color-scheme: dark)">
+<img src="{{ get_url(path=light) }}" alt="{{ alt }}" width="{{ size.width }}" height="{{ size.height }}" loading="lazy">
+</picture></a>
+{%- endcomponent shot %}
+
+{#- A mark from the graph or the rows, as the app draws it. -#}
+{% component mark(kind: string) %}
+{%- if kind == "usual" -%}
+<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/><rect class="usual" x="3" y="17" width="8" height="4" rx="1.5"/><rect class="usual" x="13" y="16" width="8" height="5" rx="1.5"/><rect class="usual" x="23" y="17" width="8" height="4" rx="1.5"/></svg>
+{%- elif kind == "slow" -%}
+<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/><rect class="usual" x="3" y="17" width="8" height="4" rx="1.5"/><rect class="slow" x="13" y="2" width="8" height="19" rx="2"/><rect class="usual" x="23" y="17" width="8" height="4" rx="1.5"/></svg>
+{%- elif kind == "lost" -%}
+<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/><rect class="lost" x="3" y="7" width="28" height="14" rx="4"/><path class="cross" d="M14 11l6 6M20 11l-6 6"/></svg>
+{%- elif kind == "ignored" -%}
+<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/><rect class="ignored" x="3.75" y="7.75" width="26.5" height="12.5" rx="3.5"/></svg>
+{%- elif kind == "unsent" -%}
+<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/><path class="unsent" d="M3 19.5H31"/></svg>
+{%- else -%}
+<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/></svg>
+{%- endif -%}
+{% endcomponent mark %}
+
+{#- The rows of the app, simplified, with one slow part of the way. -#}
+{% component way(slow: integer, says: string) %}
+{%- set names = ["To hop 1", "Hop 1 to hop 2", "On to 1.1.1.1", "On to the game"] -%}
+{%- set bars = [4, 3, 4, 5, 3, 4, 4, 3, 5, 4, 3, 4, 3, 5, 4, 3] -%}
+<svg class="way" viewBox="0 0 320 150" role="img" aria-label="{{ says }}">
+{%- for name in names %}
+{%- set row = loop.index0 %}
+{%- set y = row * 36 + 34 %}
+<text x="106" y="{{ y - 3 }}" text-anchor="end"{% if row == slow %} class="here"{% endif %}>{{ name }}</text>
+<path class="base" d="M118 {{ y + 0.5 }}H320"/>
+{%- for bar in bars %}
+{%- set x = loop.index0 * 12.5 + 119 %}
+{%- if row == slow and loop.index0 == 9 %}
+<rect class="slow" x="{{ x }}" y="{{ y - 26 }}" width="11" height="26" rx="2.5"/>
+{%- else %}
+<rect class="usual" x="{{ x }}" y="{{ y - bar }}" width="11" height="{{ bar }}" rx="1.5"/>
+{%- endif %}
+{%- endfor %}
+{%- endfor %}
+</svg>
+{%- endcomponent way %}
+
+{#- Both downloads. site.js puts the one for the visitor's system first. -#}
+{% component get(newest) %}
+<div class="get">
+  <a class="button windows" href="{{ newest.windows.url }}">Download for Windows</a>
+  <a class="button linux" href="{{ newest.linux.url }}">Download for Linux</a>
+</div>
+{% endcomponent get %}
