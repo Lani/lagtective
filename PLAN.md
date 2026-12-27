@@ -248,6 +248,28 @@ one a game uses. Documentation should say how to find a nearby host instead.
 - [ ] Tell about new versions, but only if the user turned that on, as it contacts
       GitHub
 
+## Step 8: Sounds (S)
+
+Hear it without looking away from the game. Builds on the settings (step 3) and
+game mode (step 4).
+
+- [ ] **Slow ping:** a sound when a ping takes longer than a number of
+      milliseconds that the user sets. Off until turned on
+  - Sound as soon as the limit has passed, without waiting for the reply. A lost
+    ping counts too, as it is worse than a slow one
+  - Only for hosts. A router may answer slowly without anything being wrong
+  - One sound for a spell of lag, not one for every ping in it, and one for all
+    hosts together
+- [ ] **Lag marked:** a sound that confirms that "I had lag now" was registered
+      (step 4). It must be easy to tell from the slow ping
+- [ ] **Configurable** in the settings, each sound by itself: on or off, a few
+      built-in sounds or a file of your own, the volume, and a button to hear it
+- [ ] Work in game mode, with the window closed, without taking the focus from
+      the game. Check that they can be heard over one, and that they fit within
+      the cost goals of step 4
+- [ ] Make the built-in sounds for the app, or take ones whose license allows it.
+      Playing sound on Linux may add to what the app needs, so update the README
+
 ## Smaller things
 
 - [ ] State clearly in the app that nothing is sent anywhere except the pings and
