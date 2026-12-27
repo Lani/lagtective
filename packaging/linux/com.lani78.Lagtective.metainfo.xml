@@ -14,7 +14,7 @@
     shows which part added a delay or lost a ping.</p>
   </description>
   <launchable type="desktop-id">com.lani78.Lagtective.desktop</launchable>
-  <url type="homepage">https://apps.lani.nu/lagtective</url>
+  <url type="homepage">https://apps.lani78.com/lagtective</url>
   <url type="bugtracker">https://github.com/Lani/lagtective/issues</url>
   <provides>
     <binary>lagtective</binary>

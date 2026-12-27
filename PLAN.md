@@ -13,7 +13,7 @@ their reasons to [PRD.md](PRD.md).
 All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 
 - The name is **Lagtective**, the license **AGPL-3.0**, and the home page
-  **apps.lani.nu/lagtective**.
+  **apps.lani78.com/lagtective**.
 - **The repository becomes public** in step 1, once the name and the license are in.
 - **Recordings are saved by themselves** and removed after 30 days, unless kept. A
   setting turns it off. See step 4.
@@ -68,14 +68,14 @@ private ones have a monthly allowance, and only members can download releases.
 On GitHub Pages, which is
 [free for public repositories](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages).
 
-- [ ] **apps.lani.nu**, in a repository of its own called `lani.github.io`: the
-      page "Apps by Lani" with a card for each app. In the DNS at Loopia it takes
-      one CNAME record, `apps` → `lani.github.io`. Every project then
+- [ ] **apps.lani78.com**, in a repository of its own called `lani.github.io`: the
+      page "Apps by Lani" with a card for each app. In the DNS at WordPress.com it
+      takes one CNAME record, `apps` → `lani.github.io`. Every project then
       [gets its page below it](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/about-custom-domains-and-github-pages)
 - [ ] **An "Apps by Lani" logo** for the website and the about screens of all
       apps: a small line of text with a mark, that stays in the background. As
       SVG, in light, dark and one colour, kept in that repository
-- [ ] **apps.lani.nu/lagtective**, in this repository so that it changes along
+- [ ] **apps.lani78.com/lagtective**, in this repository so that it changes along
       with the app:
   - [ ] Landing page: what it answers in one sentence, a moving picture of the
         app, and one button that offers the download for the visitor's system
