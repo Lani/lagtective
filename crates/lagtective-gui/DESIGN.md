@@ -166,6 +166,16 @@ The PNGs for the window, the `.ico` for Windows and the icons in
 them again. The window icon is the small drawing on Windows, which only shows it
 small, and the full one on Linux.
 
+## Apps by Lani
+
+Drawings that are shared with the website, in [assets/brand](assets/brand):
+
+- `apps-by-lani-light.svg`, `-dark.svg` and `-mono.svg`: the logo of all apps
+  by Lani, a handwritten l and the name. For light and dark backgrounds, and in
+  one colour. It stays in the background.
+- `horns.svg`: the sign of the horns, solid, for "Made with Claude &". It is
+  heavier than the other icons, as it sits in a line of text and is small there.
+
 ## Controls
 
 Reuse these from [src/widgets.rs](src/widgets.rs) before making a new one:

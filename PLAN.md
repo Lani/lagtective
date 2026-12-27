@@ -17,6 +17,10 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
 - **The repository becomes public** in step 1, once the name and the license are in.
 - **Recordings are saved by themselves** and removed after 30 days, unless kept. A
   setting turns it off. See step 4.
+- **Addresses** that the app links to, so they must not change:
+  `https://apps.lani78.com/lagtective/` for the website, with `releases/` below
+  it for the release notes and `licenses/` for the licenses. The source is at
+  `https://github.com/Lani/lagtective`.
 
 ## Step 1: Name, icon and first release (M)
 
