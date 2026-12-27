@@ -95,8 +95,8 @@ const COUNT: usize = 4;
 
 /// Name, explanation and unit.
 const FIELDS: [(&str, &str, &str); 5] = [
-    ("Interval", "Time between two pings", "seconds"),
-    ("Timeout", "How long a reply may take", "seconds"),
+    ("Interval", "Time between two pings", "s"),
+    ("Timeout", "How long a reply may take", "s"),
     ("Packet size", "Data in each ping", "bytes"),
     ("Hop limit (TTL)", "Routers a ping may pass", "hops"),
     ("Stop after", "Leave empty for no end", "pings"),
