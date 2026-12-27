@@ -14,11 +14,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod analysis;
 mod engine;
+mod input;
 mod logfile;
 mod path;
 mod record;
 mod stats;
 pub use analysis::{Comparison, Group, Log, Outage, Run, SharedOutage, format_span, is_gap};
+pub use input::{common_hosts, parse_count, parse_seconds, parse_size, parse_ttl};
 pub use logfile::{LogFile, read_log};
 pub use path::find_path;
 pub use record::{Entry, Probe, ProbeResult, Recorder, Start};

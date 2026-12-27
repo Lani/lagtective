@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 use clap::Parser;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use lagtective_core::{
-    Config, Entry, Event, Family, Log, LogFile, MAX_PAYLOAD, Outcome, Recorder, Stats, Step, Target,
+    Config, Entry, Event, Family, Log, LogFile, Outcome, Recorder, Stats, Step, Target,
+    common_hosts, parse_count, parse_seconds, parse_size, parse_ttl,
 };
 
 /// Print a line. If nobody reads the output any more, stop pinging.
@@ -19,11 +20,6 @@ macro_rules! say {
 
 mod report;
 mod table;
-
-/// What to ping with `--path` if no host is given. Two providers, as one of
-/// them can have a problem of its own.
-const HOSTS_V4: [&str; 2] = ["1.1.1.1", "8.8.8.8"];
-const HOSTS_V6: [&str; 2] = ["2606:4700:4700::1111", "2001:4860:4860::8888"];
 
 /// Ping hosts over ICMP, without admin rights or the system ping tool.
 #[derive(Parser)]
@@ -39,23 +35,23 @@ struct Args {
     path: bool,
 
     /// Stop after this many probes [default: run until Ctrl+C]
-    #[arg(short, long, value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(short, long, value_parser = parse_count)]
     count: Option<u64>,
 
     /// Seconds between probes
-    #[arg(short, long, default_value = "1", value_parser = seconds)]
+    #[arg(short, long, default_value = "1", value_parser = parse_seconds)]
     interval: Duration,
 
     /// Seconds a reply may take; after that it is late, or lost if it never comes
-    #[arg(short = 'W', long, default_value = "1", value_parser = seconds)]
+    #[arg(short = 'W', long, default_value = "1", value_parser = parse_seconds)]
     timeout: Duration,
 
     /// Payload size in bytes
-    #[arg(short, long, default_value_t = 56, value_parser = clap::value_parser!(u16).range(..=MAX_PAYLOAD as i64))]
-    size: u16,
+    #[arg(short, long, default_value_t = 56, value_parser = parse_size)]
+    size: usize,
 
     /// Outgoing TTL / hop limit
-    #[arg(short, long, default_value_t = 64, value_parser = clap::value_parser!(u8).range(1..))]
+    #[arg(short, long, default_value_t = 64, value_parser = parse_ttl)]
     ttl: u8,
 
     /// Use IPv4 only
@@ -73,14 +69,6 @@ struct Args {
     /// Show what a log says about the connection, instead of pinging
     #[arg(short, long, value_name = "FILE", exclusive = true)]
     analyze: Option<PathBuf>,
-}
-
-fn seconds(text: &str) -> Result<Duration, String> {
-    let secs: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
-    if !(0.001..=86_400.0).contains(&secs) {
-        return Err("must be between 0.001 and 86400".to_owned());
-    }
-    Ok(Duration::from_secs_f64(secs))
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -118,7 +106,7 @@ fn ping(args: &Args) -> Result<Stats, String> {
     };
     let mut hosts: Vec<_> = args.hosts.iter().map(String::as_str).collect();
     if hosts.is_empty() {
-        hosts.extend(if args.ipv6 { HOSTS_V6 } else { HOSTS_V4 });
+        hosts.extend(common_hosts(family));
     }
     let mut targets: Vec<(Target, SocketAddr)> = Vec::new();
     for host in hosts {
@@ -132,7 +120,7 @@ fn ping(args: &Args) -> Result<Stats, String> {
         count: args.count,
         interval: args.interval,
         timeout: args.timeout,
-        payload_size: args.size.into(),
+        payload_size: args.size,
         ttl: args.ttl,
         ..Config::default()
     };
