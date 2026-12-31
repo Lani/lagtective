@@ -61,6 +61,47 @@ $env:CARGO_TARGET_DIR = "$env:TEMP\lagtective-target"
 
 Then run the `cargo` commands above.
 
+## Releasing
+
+Pushing a tag such as `v0.2.0` starts `.github/workflows/release.yml`, which makes
+a draft release. Nothing is offered for download until the draft is published.
+
+1. Set `version` in `Cargo.toml`, and build once so that `Cargo.lock` follows.
+   Write the section `## <version>` in `CHANGELOG.md`, for users: it becomes the
+   text of the release. Get both into `main`. The [website](#website) goes live
+   when it changes on `main`, so merge text about new features just before the
+   release.
+2. Tag a commit that has passed CI, as the release runs the tests but not the
+   format check, Clippy or `cargo deny`:
+
+   ```bash
+   git switch main
+   git pull --ff-only
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+3. The workflow tests and builds on Ubuntu 22.04, so that the programs run on
+   older systems, and on Windows. It makes the draft with both downloads,
+   `SHA256SUMS` and the section of `CHANGELOG.md`. It fails if the tag is not the
+   version in `Cargo.toml`, if `CHANGELOG.md` has nothing about that version, or
+   if a Windows program needs the Visual C++ Redistributable.
+4. Look at the draft under
+   [Releases](https://github.com/Lani/lagtective/releases): download the files,
+   check them against `SHA256SUMS` and start the programs. Then publish it.
+5. Publishing builds the website again, with the new downloads, release notes and
+   licenses.
+
+If something is wrong before publishing, delete the draft, if there is one, and
+the tag. Then fix it on `main` and tag again:
+
+```bash
+git push --delete origin v0.2.0
+git tag -d v0.2.0
+```
+
+A published version stays as it is: fix it in a new one.
+
 ## Website
 
 [apps.lani78.com/lagtective](https://apps.lani78.com/lagtective/) is made from
