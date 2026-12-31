@@ -11,6 +11,7 @@ the app is described in
 - `crates/lagtective-core`: the library, shared by any front end
 - `crates/lagtective-cli`: the command-line tool, `lagtective-cli`
 - `crates/lagtective-gui`: the desktop app, `lagtective`
+- `site`: the website, see [below](#website)
 
 It sends ICMP echo requests itself, without running the system `ping` command:
 through unprivileged ICMP datagram sockets on Linux, and the ICMP helper API
@@ -59,3 +60,47 @@ $env:CARGO_TARGET_DIR = "$env:TEMP\lagtective-target"
 ```
 
 Then run the `cargo` commands above.
+
+## Website
+
+[apps.lani78.com/lagtective](https://apps.lani78.com/lagtective/) is made from
+`site` with [Zola](https://www.getzola.org) 0.23. The page above it,
+[apps.lani78.com](https://apps.lani78.com/), is in
+[Lani/lani.github.io](https://github.com/Lani/lani.github.io).
+
+### Preview
+
+It needs [Zola](https://github.com/getzola/zola/releases), Python 3 and `gh`, logged in.
+
+```bash
+site/prepare.py            # collect releases, licenses and drawings
+zola --root site serve     # then open the address that it prints
+```
+
+Run `prepare.py` again after a change to `CHANGELOG.md` or the drawings, or after
+a release. What it makes is not in git.
+
+### Publish
+
+`.github/workflows/site.yml` builds the website for pull requests, and publishes it
+when a change gets to `main` and when a release is published. To publish it by
+hand, start the workflow "Website" on `main`.
+
+Under Settings > Pages of this repository, the source has to be "GitHub Actions".
+The domain is set in `lani.github.io`, so leave it empty here.
+
+### Change it
+
+- The text is in `site/content`, as Markdown. Describe only what is released. The
+  release notes come from `CHANGELOG.md`; a version shows up once it is released.
+- The app links to `/lagtective/`, `/lagtective/releases/` and
+  `/lagtective/licenses/`, so these addresses must stay.
+- The look is that of the app: `site/static/style.css` has the colours of
+  `theme.rs`, and colour is only for data. Look at a change in both themes and at
+  the width of a phone.
+- Everything must work without JavaScript. Nothing may be loaded from other sites;
+  the pages forbid it (`Content-Security-Policy` in `templates/base.html`).
+- The font is `GoogleSansFlex-tabular.ttf` of the app, compressed. After a change to it:
+  `fonttools ttLib.woff2 compress`.
+- `site/pictures/make.sh` makes the pictures and the film again, from the real app
+  with invented pings. Do that when the app looks different, after a release.

@@ -1,0 +1,65 @@
+{%- set releases = load_data(path="data/releases.json") -%}
+{%- set newest = releases[0] -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{#- Nothing may come from elsewhere. Only the preview needs a connection, to load a changed page again. #}
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; {% if config.mode == "serve" %}connect-src ws:; {% endif %}base-uri 'none'; form-action 'none'">
+<title>{% block title %}{{ config.title }}{% endblock %}</title>
+<meta name="description" content="{% block description %}{{ config.description }}{% endblock %}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F2F5F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1012" media="(prefers-color-scheme: dark)">
+{% if current_url is defined -%}
+<link rel="canonical" href="{{ current_url }}">
+<meta property="og:url" content="{{ current_url }}">
+{% endif -%}
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Lagtective">
+<meta property="og:title" content="{{ page?.title or section?.title or config.title }}">
+<meta property="og:description" content="{{ page?.description or section?.description or config.description }}">
+<meta property="og:image" content="{{ get_url(path="pictures/moment-light.webp") }}">
+<link rel="icon" href="{{ get_url(path="shared/lagtective.svg") }}" type="image/svg+xml">
+<link rel="icon" href="{{ get_url(path="shared/lagtective.png") }}" type="image/png" sizes="256x256">
+<link rel="apple-touch-icon" href="{{ get_url(path="shared/lagtective.png") }}">
+<link rel="preload" href="{{ get_url(path="fonts/GoogleSansFlex-tabular.woff2") }}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{ get_url(path="style.css", cachebust=true) }}">
+<script src="{{ get_url(path="site.js", cachebust=true) }}"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top wide">
+  <a class="name" href="{{ get_url(path="@/_index.md") }}">
+    <img src="{{ get_url(path="shared/lagtective.svg") }}" alt="" width="32" height="32">Lagtective</a>
+  <nav aria-label="Main">
+    <a href="{{ get_url(path="@/manual/_index.md") }}">Manual</a>
+    <a class="spare" href="{{ get_url(path="@/releases.md") }}">Release notes</a>
+    <a class="pill" href="{{ get_url(path="@/download.md") }}">Download</a>
+  </nav>
+</header>
+<main id="main">
+{% block main %}{% endblock %}
+</main>
+<footer class="wide">
+  <nav aria-label="More">
+    <a href="{{ get_url(path="@/download.md") }}">Download</a>
+    <a href="{{ get_url(path="@/manual/_index.md") }}">Manual</a>
+    <a href="{{ get_url(path="@/releases.md") }}">Release notes</a>
+    <a href="{{ get_url(path="@/licenses.md") }}">Licenses</a>
+    <a href="{{ get_url(path="@/privacy.md") }}">Privacy</a>
+    <a href="{{ config.extra.repository }}">Source code</a>
+  </nav>
+  <div class="end">
+    <a class="logo" href="https://apps.lani78.com/">
+      <picture>
+        <source srcset="{{ get_url(path="shared/apps-by-lani-dark.svg") }}" media="(prefers-color-scheme: dark)">
+        <img src="{{ get_url(path="shared/apps-by-lani-light.svg") }}" alt="Apps by Lani" width="144" height="24">
+      </picture></a>
+    <p>Made with <a href="https://claude.ai">Claude</a> &amp;
+      <a class="horns" href="https://www.orbitculture.com" aria-label="The sign of the horns, for the band Orbit Culture">{{ load_data(path="data/horns.svg", format="plain") | safe }}</a></p>
+  </div>
+</footer>
+</body>
+</html>

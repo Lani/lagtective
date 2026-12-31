@@ -1,0 +1,9 @@
+{% extends "page.html" %}
+{% block after %}
+{%- for group in load_data(path="data/licenses.json") %}
+<details>
+  <summary>{{ group.license }} <span>{{ group.used_by | length }}</span></summary>
+  <p>{{ group.used_by | join(sep=", ") }}</p>
+</details>
+{%- endfor %}
+{% endblock %}

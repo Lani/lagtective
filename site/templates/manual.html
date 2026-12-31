@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ page?.title or section?.title }} · Lagtective{% endblock %}
+{% block description %}{{ page?.description or section?.description or config.description }}{% endblock %}
+{% block main %}
+{%- set manual = get_section(path="manual/_index.md") %}
+{%- set here = page if page is defined else section %}
+<div class="manual wide">
+  <nav aria-label="Manual">
+    <a href="{{ manual.permalink }}"{% if here.permalink == manual.permalink %} aria-current="page"{% endif %}>Manual</a>
+    {%- for other in manual.pages %}
+    <a href="{{ other.permalink }}"{% if here.permalink == other.permalink %} aria-current="page"{% endif %}>{{ other.title }}</a>
+    {%- endfor %}
+  </nav>
+  <article class="prose">
+    <h1>{{ here.title }}</h1>
+    {{ here.content | safe }}
+    {%- if page is defined and page.higher %}
+    <p class="next">Next: <a href="{{ page.higher.permalink }}">{{ page.higher.title }}</a></p>
+    {%- endif %}
+  </article>
+</div>
+{% endblock %}

@@ -1,0 +1,422 @@
+--- a/crates/lagtective-gui/src/app.rs
++++ b/crates/lagtective-gui/src/app.rs
+@@ -1439,4 +1439,313 @@
+         assert!(harness.state().problem.is_some());
+         shot(&mut harness, "problem");
+     }
++
++    /// What the film shows: a connection whose delays come from between hop 1
++    /// and hop 2, apart from one that is a host's own.
++    fn film_results() -> Vec<(lagtective_core::Target, Vec<Option<f32>>)> {
++        use lagtective_core::Target;
++        let results = |base: f32, delays: &[(usize, f32)]| -> Vec<Option<f32>> {
++            let noise = |i: usize| ((i as f32 * (12.9 + base)).sin() * 43_758.5).fract().abs();
++            (0..90)
++                .map(|i| {
++                    let extra: f32 = delays.iter().filter(|d| d.0 == i).map(|d| d.1).sum();
++                    Some(base + 2.5 * noise(i) + extra)
++                })
++                .collect()
++        };
++        let host = |ip: &str| Target::new(ip, ip.parse().unwrap());
++        let hop = |n, ip: &str| Target::hop(n, ip.parse().unwrap());
++        let shared = [(9, 27.0), (21, 38.0), (48, 46.0)];
++        let one = [&shared[..], &[(33, 21.0)]].concat();
++        vec![
++            (host("1.1.1.1"), results(8.0, &one)),
++            (host("8.8.8.8"), results(13.0, &shared)),
++            (hop(1, "192.168.1.1"), results(1.0, &[])),
++            (hop(2, "203.0.113.1"), results(5.0, &shared)),
++        ]
++    }
++
++    #[test]
++    fn film() {
++        use std::io::Write;
++        use std::process::{Command, Stdio};
++        const FPS: f64 = 30.0;
++        let var = |name: &str, or: &str| std::env::var(name).unwrap_or(or.to_owned());
++        let size: Vec<f32> = var("FILM_SIZE", "1120x720")
++            .split('x')
++            .map(|n| n.parse().unwrap())
++            .collect();
++        let scale: f32 = var("FILM_SCALE", "1.5").parse().unwrap();
++        let theme = match var("FILM_THEME", "light").as_str() {
++            "dark" => ThemePreference::Dark,
++            _ => ThemePreference::Light,
++        };
++        let every: usize = var("FILM_EVERY", "1").parse().unwrap();
++        let begin: f64 = 45.5;
++        let (mut session, mut film) = crate::session::Film::new(film_results());
++        film.play(&mut session, 0.5);
++        let mut harness = Harness::builder()
++            .with_size([size[0], size[1]])
++            .with_pixels_per_point(scale)
++            .with_step_dt(1.0 / FPS as f32)
++            .build_eframe(|cc| {
++                let mut app = App::with(
++                    &cc.egui_ctx,
++                    Saved {
++                        theme,
++                        recent: vec![],
++                    },
++                );
++                app.host.clone_from(&session.host);
++                app.session = Some(session);
++                app
++            });
++        // As they came in, one after the other.
++        for second in 1..45 {
++            film.play(
++                harness.state_mut().session.as_mut().unwrap(),
++                f64::from(second) + 0.5,
++            );
++            harness.step();
++        }
++        let mut at = begin - 3.0;
++        while at < begin {
++            film.play(
++                harness.state_mut().session.as_mut().unwrap(),
++                at.max(begin - 1.0),
++            );
++            harness.step();
++            at += 1.0 / FPS;
++        }
++        let pixels = [size[0] * scale, size[1] * scale].map(|n| n.round() as u32);
++        let mut ffmpeg = Command::new(var("FFMPEG", "ffmpeg"))
++            .args([
++                "-loglevel",
++                "error",
++                "-y",
++                "-f",
++                "rawvideo",
++                "-pix_fmt",
++                "rgba",
++                "-s",
++            ])
++            .arg(format!("{}x{}", pixels[0], pixels[1]))
++            .args([
++                "-r",
++                "30",
++                "-i",
++                "-",
++                "-c:v",
++                "libx264rgb",
++                "-qp",
++                "0",
++                "-preset",
++                "veryfast",
++            ])
++            .arg(var("FILM_OUT", "film.mkv"))
++            .stdin(Stdio::piped())
++            .spawn()
++            .unwrap();
++        let mut pipe = ffmpeg.stdin.take().unwrap();
++
++        let center = |h: &Harness<'static, App>, label: &str| h.get_by_label(label).rect().center();
++        let moment = |h: &Harness<'static, App>, time: f32| {
++            let (x, second) = crate::graph::VIEW.get();
++            let y = center(h, "Hop 2").y;
++            pos2(x + second * time, y - size[1] * 0.2)
++        };
++        // Where the pointer goes: from when, for how long, and to what.
++        let moves = [(3.3, 1.0, 0), (7.4, 0.8, 1), (12.3, 0.6, 2), (13.9, 0.7, 3)];
++        let clicks = [4.9, 8.5, 10.4, 13.2];
++        let outside = pos2(size[0] * 0.62, size[1] + 24.0);
++        let (mut from, mut pointer) = (outside, outside);
++        for frame in 0..(15.4 * FPS) as usize {
++            let t = frame as f64 / FPS;
++            film.play(harness.state_mut().session.as_mut().unwrap(), begin + t);
++            for (start, length, to) in moves {
++                let part = ((t - start) / length) as f32;
++                if !(0.0..1.2).contains(&part) {
++                    continue;
++                }
++                if part < 1.0 / FPS as f32 / length as f32 {
++                    from = pointer;
++                }
++                let goal = match to {
++                    0 => moment(&harness, 48.0),
++                    1 => center(&harness, "Previous spike"),
++                    2 => center(&harness, "Back to live"),
++                    _ => pos2(size[0] * 0.5, -30.0),
++                };
++                let part = part.min(1.0);
++                let ease = part * part * part * (part * (6.0 * part - 15.0) + 10.0);
++                pointer = from + (goal - from) * ease;
++            }
++            // Points at the moment while the graph moves on below it.
++            if (4.5..5.0).contains(&t) {
++                pointer = moment(&harness, 48.0);
++            }
++            if t > 3.3 {
++                harness.hover_at(pointer);
++            }
++            if clicks.iter().any(|c| (c - t).abs() < 0.5 / FPS) {
++                harness.drag_at(pointer);
++                harness.drop_at(pointer);
++            }
++            harness.step();
++            if frame % every == 0 {
++                pipe.write_all(harness.render().unwrap().as_raw()).unwrap();
++            }
++        }
++        drop(pipe);
++        assert!(ffmpeg.wait().unwrap().success());
++    }
++
++    /// Two hours and a half in the evening, with an outage behind the first
++    /// router and a longer one behind the second.
++    fn evening_log(name: &str) -> PathBuf {
++        use lagtective_core::{Config, Entry, LogFile, Probe, ProbeResult, Recorder, Target};
++        let first: jiff::Timestamp = "2026-01-10T20:00:00Z".parse().unwrap();
++        let hop = |n, ip: &str| Target::hop(n, ip.parse().unwrap());
++        let host = |ip: &str| Target::new(ip, ip.parse().unwrap());
++        let folder = std::env::var("FILM_STILLS").unwrap();
++        let path = PathBuf::from(format!("{folder}/evening-{name}.csv"));
++        _ = std::fs::remove_file(&path);
++        let file = LogFile::create(&path).unwrap();
++        for (target, base, place) in [
++            (host("1.1.1.1"), 9.0, 3),
++            (host("8.8.8.8"), 14.0, 3),
++            (hop(1, "192.168.1.1"), 1.0, 1),
++            (hop(2, "203.0.113.1"), 6.0, 2),
++        ] {
++            let (_, mut start) = Recorder::start(&target, &Config::default());
++            if let Entry::Start(start) = &mut start {
++                start.time = first;
++            }
++            let noise = |i: usize, k: f32| ((i as f32 * (12.9 + k)).sin() * 43_758.5).fract().abs();
++            let mut entries = vec![start];
++            for i in 0..9000_usize {
++                let lost = place > 1 && (2520..2568).contains(&i)
++                    || place > 2 && (6660..6790).contains(&i);
++                // More often as the evening goes on, and shared by what is behind hop 1.
++                let busy = noise(i, 0.5) > 0.9985 - 0.0035 * (i as f32 / 9000.0).powi(3);
++                let extra = if busy && place > 1 {
++                    25.0 + 70.0 * noise(i, 3.0)
++                } else {
++                    0.0
++                };
++                let ms = base + 3.0 * noise(i, base) + extra;
++                entries.push(Entry::Probe(Probe {
++                    seq: i as u64 + 1,
++                    time: first + jiff::SignedDuration::from_secs(i as i64),
++                    result: if lost {
++                        ProbeResult::Lost { certain: true }
++                    } else {
++                        ProbeResult::Reply {
++                            from: target.address,
++                            rtt: std::time::Duration::from_secs_f32(ms / 1000.0),
++                            ttl: None,
++                            late: false,
++                        }
++                    },
++                }));
++            }
++            file.write(&target, &entries);
++        }
++        file.close().unwrap();
++        path
++    }
++
++    /// The still pictures of the website, for both themes.
++    #[test]
++    fn stills() {
++        use lagtective_core::Target;
++        let Ok(folder) = std::env::var("FILM_STILLS") else {
++            return;
++        };
++        for (theme, name) in [
++            (ThemePreference::Light, "light"),
++            (ThemePreference::Dark, "dark"),
++        ] {
++            let new =
++                |size: [f32; 2], results: Option<Vec<(Target, Vec<Option<f32>>)>>, until: f64| {
++                    let filmed = results.map(crate::session::Film::new);
++                    let (session, film) = filmed.map_or((None, None), |(s, f)| (Some(s), Some(f)));
++                    let mut harness = Harness::builder()
++                        .with_size(size)
++                        .with_pixels_per_point(2.0)
++                        .with_step_dt(1.0 / 30.0)
++                        .build_eframe(|cc| {
++                            let mut app = App::with(
++                                &cc.egui_ctx,
++                                Saved {
++                                    theme,
++                                    recent: vec![],
++                                },
++                            );
++                            app.host = session.as_ref().map_or(String::new(), |s| s.host.clone());
++                            app.session = session;
++                            app
++                        });
++                    if let Some(mut film) = film {
++                        let mut at = 0.5;
++                        while at <= until {
++                            film.play(harness.state_mut().session.as_mut().unwrap(), at);
++                            harness.step();
++                            at += 1.0;
++                        }
++                        for _ in 0..90 {
++                            film.play(harness.state_mut().session.as_mut().unwrap(), at - 1.0);
++                            harness.step();
++                        }
++                    } else {
++                        harness.run_steps(90);
++                    }
++                    harness
++                };
++            let save = |harness: &mut Harness<'static, App>, what: &str| {
++                let path = format!("{folder}/{what}-{name}.png");
++                harness.render().unwrap().save(path).unwrap();
++            };
++            save(&mut new([1120.0, 720.0], None, 0.0), "start");
++
++            // The pictures for "reading the graph" show everything there is.
++            let session = way();
++            let results: Vec<_> = session
++                .tracks
++                .iter()
++                .map(|t| {
++                    let address = t.address.unwrap();
++                    let target = match t.hop {
++                        Some(hop) => Target::hop(hop, address),
++                        None => Target::new(&address.to_string(), address),
++                    };
++                    (
++                        target,
++                        t.samples
++                            .iter()
++                            .map(|s| s.result.as_ref().ok().copied())
++                            .collect(),
++                    )
++                })
++                .collect();
++            save(&mut new([1120.0, 720.0], Some(results), 90.0), "rows");
++
++            for (size, kind) in [
++                ([1120.0, 720.0], "moment"),
++                ([470.0, 800.0], "moment-narrow"),
++            ] {
++                let mut harness = new(size, Some(film_results()), 58.0);
++                harness.get_by_label("Previous spike").click();
++                harness.run_steps(60);
++                save(&mut harness, kind);
++            }
++
++            let path = evening_log(name);
++            let opened = Session::open(&path);
++            let mut harness = new([1120.0, 720.0], None, 0.0);
++            harness.state_mut().show_log(opened.unwrap());
++            harness.run_steps(90);
++            save(&mut harness, "log");
++        }
++    }
+ }
+--- a/crates/lagtective-gui/src/graph.rs
++++ b/crates/lagtective-gui/src/graph.rs
+@@ -123,6 +123,12 @@
+     }
+ }
+ 
++// Where time 0 is, and how many points a second takes. For the film.
++#[cfg(test)]
++thread_local! {
++    pub static VIEW: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
++}
++
+ impl Graph {
+     /// A new session starts at the live end but keeps the chosen span.
+     pub fn restart(&mut self) {
+@@ -332,6 +338,8 @@
+             self.ignore_pointer = false;
+         }
+         let hovered = hovered.filter(|_| !self.ignore_pointer);
++        #[cfg(test)]
++        VIEW.set((view.x(0.0), view.x(1.0) - view.x(0.0)));
+         if response.clicked()
+             && let Some(sample) = hovered.and_then(|i| samples.get(i))
+         {
+--- a/crates/lagtective-gui/src/session.rs
++++ b/crates/lagtective-gui/src/session.rs
+@@ -1359,3 +1359,79 @@
+         assert!(session.as_text().contains("1 sent, 1 received, 0.0% lost"));
+     }
+ }
++
++/// The pings of a film: added at the times that the film says, not the clock.
++#[cfg(test)]
++pub struct Film {
++    results: Vec<(Target, Vec<Option<f32>>)>,
++    tx: Sender<Message>,
++    stats: Vec<Stats>,
++    sent: Vec<usize>,
++    done: Vec<usize>,
++}
++
++#[cfg(test)]
++impl Film {
++    pub fn new(results: Vec<(Target, Vec<Option<f32>>)>) -> (Session, Self) {
++        let started = "2026-01-10T20:15:00[UTC]".parse().unwrap();
++        let names = results.iter().filter(|r| r.0.hop_number().is_none());
++        let host = names
++            .map(|r| r.0.host.as_str())
++            .collect::<Vec<_>>()
++            .join(" ");
++        let mut session = Session::idle(host, Instant::now(), started);
++        let (tx, rx) = channel();
++        session.messages = Some(rx);
++        session.phase = Phase::Running;
++        session.tracks = results.iter().map(|r| Track::of(&r.0)).collect();
++        let count = results.len();
++        let film = Self {
++            results,
++            tx,
++            stats: vec![Stats::default(); count],
++            sent: vec![0; count],
++            done: vec![0; count],
++        };
++        (session, film)
++    }
++
++    /// Add what happened until `now`, in seconds since the session started.
++    pub fn play(&mut self, session: &mut Session, now: f64) {
++        session.epoch = Instant::now() - Duration::from_secs_f64(now);
++        for (i, (target, latencies)) in self.results.iter().enumerate() {
++            while self.sent[i] < latencies.len() && self.sent[i] as f64 <= now {
++                let at = self.sent[i] as f64;
++                let time = session.clock(at).timestamp().as_millisecond() as u64;
++                let time = SystemTime::UNIX_EPOCH + Duration::from_millis(time);
++                let at = session.epoch + Duration::from_secs_f64(at);
++                self.sent[i] += 1;
++                _ = self
++                    .tx
++                    .send(Message::Sent(i, self.sent[i] as u64, at, time));
++            }
++            while self.done[i] < self.sent[i] {
++                let latency = latencies[self.done[i]];
++                let taken = latency.map_or(1.0, |ms| f64::from(ms) / 1000.0);
++                if self.done[i] as f64 + taken > now {
++                    break;
++                }
++                let result = Ok(match latency {
++                    Some(ms) => lagtective_core::Outcome::Reply {
++                        from: target.address,
++                        rtt: Duration::from_secs_f32(ms / 1000.0),
++                        ttl: None,
++                        bytes: 56,
++                    },
++                    None => lagtective_core::Outcome::TimedOut,
++                });
++                self.stats[i].record(&result);
++                let result = read(&ProbeResult::from(&result));
++                self.done[i] += 1;
++                let seq = self.done[i] as u64;
++                _ = self
++                    .tx
++                    .send(Message::Done(i, seq, result, self.stats[i].clone()));
++            }
++        }
++    }
++}

@@ -1,0 +1,72 @@
+# Builds the website, and publishes it from main to
+# https://apps.lani78.com/lagtective/
+name: Website
+
+on:
+  pull_request:
+    paths: &paths
+      - 'site/**'
+      - 'crates/lagtective-gui/assets/**'
+      - 'CHANGELOG.md'
+      - '.github/workflows/site.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  release:
+    types: [published]
+  # Also for publishing it again by hand.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # A release runs on its tag, but only main may publish. So start again there.
+  after-release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+  build:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get Zola
+        run: |
+          gh release download v0.23.6 --repo getzola/zola --pattern '*x86_64-unknown-linux-gnu.tar.gz'
+          sudo tar xzf zola-*.tar.gz -C /usr/local/bin zola
+      - name: Get the releases and licenses
+        run: site/prepare.py
+      - run: zola --root site build
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: site/public
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # One after the other, so that an older one never comes last.
+    concurrency: publish-site
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5

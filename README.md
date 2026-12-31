@@ -7,6 +7,8 @@ pings the routers on the way along with the host, and shows where a delay or a
 lost ping came from. It runs on Windows and Linux, and needs no admin or root
 rights.
 
+**[Website, with downloads and a manual](https://apps.lani78.com/lagtective/)**
+
 ![The app, with a graph of the latency and a row of bars for each part of the way](https://raw.githubusercontent.com/Lani/lagtective/main/docs/screenshot.png)
 
 ## Download
