@@ -1,7 +1,7 @@
 # Lagtective: product requirements and status
 
 What the product is for, what has been built, why it was built that way, and
-what is still open. Last updated 2026-12-31, after version 0.1.0.
+what is still open. Last updated 2026-12-31, at version 0.2.0.
 
 | For | Read |
 |---|---|
@@ -16,8 +16,8 @@ what is still open. Last updated 2026-12-31, after version 0.1.0.
 Lagtective shows whether a host answers, how fast, and how that changes over
 time. It is a command-line tool and a desktop app on top of one shared library. It runs on Linux and Windows without admin rights.
 
-The first public release is
-[0.1.0](https://github.com/Lani/lagtective/releases/tag/v0.1.0), of December
+The newest release is
+[0.2.0](https://github.com/Lani/lagtective/releases/tag/v0.2.0), of December
 2026. What comes next is in [PLAN.md](PLAN.md).
 
 ## Requirements
@@ -89,7 +89,7 @@ easy to understand, and never make the user wait for an animation.
 | Manual for what is released | Done |
 | Light and dark, readable on a phone and without JavaScript | Done |
 | No cookies or trackers, and nothing loaded from other sites | Done |
-| Published by itself on a change to `main` and on a release | Built; needs GitHub Pages to be turned on |
+| Published by itself on a change to `main` and on a release | Done |
 | Knowledge base | Not started |
 
 ## Not included

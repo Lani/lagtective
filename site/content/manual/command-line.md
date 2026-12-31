@@ -1,7 +1,7 @@
 +++
 title = "Command line"
 description = "How to use lagtective-cli: options, results and finding where a fault is."
-weight = 4
+weight = 5
 +++
 
 `lagtective-cli` does the same as the app, without a window. It is in the same download.

@@ -17,8 +17,8 @@ sends over the network is:
 With `--path` and no host, the command-line tool pings 1.1.1.1 and 8.8.8.8, which
 belong to Cloudflare and Google.
 
-The app remembers the theme you chose, the last four entries in the host field,
-and the size and place of its window. That stays on your computer, in
+The app remembers the theme you chose, your settings, the last four entries in
+the host field, and the size and place of its window. That stays on your computer, in
 `%APPDATA%\com.lani78.Lagtective` on Windows and
 `~/.local/share/com.lani78.lagtective` on Linux. Delete the folder to forget them.
 
