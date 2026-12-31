@@ -3,15 +3,6 @@
 [graph]
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
-[advisories]
-ignore = [
-    # zbus 5, on Linux only: a program in the same login session can cut the app
-    # off from D-Bus, which it uses for the theme, reduced motion and screen
-    # readers. Fixed in zbus 6.9, but mundy, accesskit_unix and atspi still
-    # require zbus 5. Remove this once `cargo update` brings in zbus 6.
-    { id = "RUSTSEC-2026-0724", reason = "no release of the libraries uses the fixed zbus yet" },
-]
-
 [licenses]
 # All of these may be part of a program under the AGPL. Keep about.toml the same.
 allow = [

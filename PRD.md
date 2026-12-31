@@ -227,17 +227,6 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - The app keeps every result of every target in memory until the next start.
 - The app used about 15% of one core and 320 MB of memory in a release build on
   one Windows machine. Nobody has tried to lower this.
-- On Linux another program in the same login session can cut the app off from
-  D-Bus, so that it stops following the theme and reduced motion, and screen
-  readers lose it. Pinging is not affected. This is a flaw in zbus 5
-  ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)), which
-  the libraries we use still require. Once they move to zbus 6, update and remove
-  the exception in `deny.toml`.
-- The Windows programs need `VCRUNTIME140.dll` from Microsoft's Visual C++
-  Redistributable. Many computers have it, but a fresh Windows does not, so they
-  should fail to start there (seen in what 0.1.0 links to, not tried). The website
-  says what to do. Linking it into the programs (`-C target-feature=+crt-static`)
-  would solve it.
 
 ## How well it is tested
 

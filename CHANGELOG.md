@@ -15,6 +15,9 @@ What is new for those who use Lagtective. The newest version comes first.
   notes, the source and the licenses.
 - With longer intervals the graph starts zoomed out far enough to show a line.
 - The command line also takes a comma in numbers, as in `--interval 0,5`.
+- **Windows:** nothing needs to be installed first. 0.1.0 did not start without
+  Microsoft's Visual C++ Redistributable, which a fresh Windows does not have.
+- **Linux:** a security update of the library that talks to the desktop.
 
 ## 0.1.0
 

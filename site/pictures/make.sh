@@ -55,6 +55,8 @@ for theme in light dark; do
   picture "moment-$theme" "moment-$theme"
   picture "moment-$theme" "spike-$theme" $part
   picture "moment-narrow-$theme" "moment-narrow-$theme"
+  # Only the dialog and a little around it.
+  picture "settings-$theme" "settings-$theme" 960:1180:640:130
   film $theme film 1120x720 1.5
   film $theme film-narrow 470x800 2
 done
