@@ -1,13 +1,17 @@
 // Without this Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod app;
 mod bars;
+mod brand;
+mod dialog;
 mod graph;
 mod icons;
 mod log;
 mod motion;
 mod session;
+mod settings;
 mod stretches;
 mod theme;
 mod widgets;

@@ -11,23 +11,27 @@ use eframe::egui::{
     TextEdit, ThemePreference, Ui, epaint::text::LayoutJob, pos2, text::TextFormat,
     text::TextWrapping, vec2,
 };
+use lagtective_core::common_hosts;
 use mundy::{ColorScheme, Interest, Preferences, ReducedMotion, Subscription};
 use serde::{Deserialize, Serialize};
 
+use crate::dialog::Dialogs;
 use crate::graph::Graph;
 use crate::icons;
 use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
 use crate::session::{Missing, Phase, Session, format_ms, parse_hosts};
+use crate::settings::Settings;
 use crate::stretches::{self, Text, Tone};
 use crate::theme::{self, Palette};
 use crate::widgets::{
-    Icon, IconButton, RollingText, RunButton, Segment, Segmented, Surface, TextButton, pill,
+    Icon, IconButton, Picked, RollingText, RunButton, Segment, Segmented, Suggestion, Surface, pill,
 };
 
 const MARGIN: f32 = 20.0;
 const FOCUS_HOST: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 const OPEN_LOG: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const MAX_RECENT: usize = 4;
 
 /// What is remembered between runs.
@@ -36,6 +40,7 @@ const MAX_RECENT: usize = 4;
 struct Saved {
     theme: ThemePreference,
     recent: Vec<String>,
+    settings: Settings,
 }
 
 impl Default for Saved {
@@ -43,7 +48,16 @@ impl Default for Saved {
         Self {
             theme: ThemePreference::System,
             recent: Vec::new(),
+            settings: Settings::default(),
         }
+    }
+}
+
+impl Saved {
+    fn load(storage: &dyn eframe::Storage) -> Self {
+        let saved: Self = eframe::get_value(storage, eframe::APP_KEY).unwrap_or_default();
+        let settings = saved.settings.checked();
+        Self { settings, ..saved }
     }
 }
 
@@ -80,7 +94,9 @@ pub struct App {
     run: RunButton,
     themes: Segmented,
     open_log: IconButton,
-    suggestions: Vec<TextButton>,
+    open_settings: IconButton,
+    dialogs: Dialogs,
+    suggestions: Vec<Suggestion>,
     latency: RollingText,
     last_shown: f32,
     /// The large number is about another moment than the newest.
@@ -89,10 +105,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, host: Option<String>) -> Self {
-        let saved = cc
-            .storage
-            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
-            .unwrap_or_default();
+        let saved = cc.storage.map(Saved::load).unwrap_or_default();
         let mut app = Self::with(&cc.egui_ctx, saved);
         app.watch_system(&cc.egui_ctx);
         if let Some(file) = host.as_ref().map(Path::new).filter(|f| f.is_file()) {
@@ -131,6 +144,8 @@ impl App {
             run: RunButton::default(),
             themes: Segmented::default(),
             open_log: IconButton::default(),
+            open_settings: IconButton::default(),
+            dialogs: Dialogs::default(),
             suggestions: Vec::new(),
             latency: RollingText::default(),
             last_shown: 0.0,
@@ -164,9 +179,10 @@ impl App {
         self.problem = None;
         self.pointed = None;
         self.graph.restart();
+        self.graph.make_room(self.saved.settings.interval);
         self.log = Log::default();
         self.latency = RollingText::default();
-        self.session = Some(Session::start(host, ctx));
+        self.session = Some(Session::start(host, &self.saved.settings, ctx));
     }
 
     /// Read a log on another thread, as it can be large. Asks for the file if
@@ -190,6 +206,12 @@ impl App {
                 ctx.request_repaint();
             }
         });
+    }
+
+    fn open_settings(&mut self, ctx: &egui::Context) {
+        // Without results the host field is what comes next.
+        let next = self.session.is_none().then_some(Id::unique("host"));
+        self.dialogs.open_settings(ctx, &self.saved.settings, next);
     }
 
     fn show_log(&mut self, session: Session) {
@@ -286,7 +308,7 @@ impl App {
                 .font(font.clone())
                 .frame(egui::Frame::NONE)
                 .align(Align2::LEFT_CENTER)
-                .hint_text(egui::RichText::new("Host name or IP address").color(palette.muted))
+                .hint_text(egui::RichText::new("Hosts or IP addresses").color(palette.muted))
                 .desired_width(field.width()),
         );
         if response.changed() {
@@ -354,37 +376,73 @@ impl App {
             return;
         }
 
-        let mut hosts = self.saved.recent.clone();
-        for common in ["1.1.1.1", "8.8.8.8"] {
-            if hosts.len() < MAX_RECENT && !hosts.iter().any(|h| h == common) {
-                hosts.push(common.to_owned());
+        // The example comes first, as it shows that several can be given.
+        let common = common_hosts(self.saved.settings.family());
+        let example = common.join(" ");
+        let mut hosts = vec![example.clone()];
+        let recent = self.saved.recent.iter();
+        hosts.extend(recent.filter(|h| **h != example).cloned());
+        for host in common {
+            if hosts.len() < MAX_RECENT && !hosts.iter().any(|h| h == host) {
+                hosts.push(host.to_owned());
             }
         }
-        self.suggestions.resize_with(hosts.len(), Default::default);
         // Leave out what does not fit on one line.
-        let mut widths = Vec::new();
-        let mut total = 0.0;
+        const GAP: f32 = 8.0;
+        let mut left = field.width() + GAP;
+        let fits = |host: &String| {
+            let width = Suggestion::width(ui, host) + GAP;
+            let fits = width <= left;
+            left -= if fits { width } else { 0.0 };
+            fits
+        };
+        hosts.retain(fits);
+        let total = field.width() - left;
+
+        // Each keeps its state when another one goes.
+        let mut known = std::mem::take(&mut self.suggestions);
         for host in &hosts {
-            let width = TextButton::width(ui, host);
-            if total + width > field.width() {
-                break;
-            }
-            total += width + 8.0;
-            widths.push(width);
+            let at = known.iter().position(|s| s.hosts == *host);
+            let suggestion = match at {
+                Some(at) => known.swap_remove(at),
+                None => Suggestion::new(host),
+            };
+            self.suggestions.push(suggestion);
         }
-        let mut x = field.center().x - (total - 8.0) / 2.0;
-        let top = field.bottom() + if self.problem.is_some() { 52.0 } else { 20.0 };
-        for (i, width) in widths.into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(x, top), vec2(width, 34.0));
-            x += width + 8.0;
-            let id = format!("suggestion {i}");
-            if self.suggestions[i]
-                .show(ui, rect, &id, &hosts[i], 1.0, palette, motion)
-                .clicked()
-            {
-                self.host.clone_from(&hosts[i]);
+
+        let below = if self.problem.is_some() { 52.0 } else { 20.0 };
+        let middle = pos2(field.center().x, field.bottom() + below + 17.0);
+        let mut x = -total / 2.0;
+        let mut picked = None;
+        for (i, suggestion) in self.suggestions.iter_mut().enumerate() {
+            let hosts = &suggestion.hosts;
+            let size = vec2(Suggestion::width(ui, hosts), 34.0);
+            // Removing one that is always there would not make it go away.
+            let removable = *hosts != example && !common.contains(&hosts.as_str());
+            if let Some(what) = suggestion.show(ui, middle, x, size, removable, palette, motion) {
+                picked = Some((i, what));
+            }
+            x += size.x + GAP;
+        }
+        match picked {
+            Some((i, Picked::Chosen)) => {
+                self.host.clone_from(&self.suggestions[i].hosts);
                 self.start(ui.ctx());
             }
+            Some((i, Picked::Removed)) => {
+                let gone = self.suggestions.remove(i).hosts;
+                self.saved.recent.retain(|h| *h != gone);
+                // The keyboard goes on with the one that takes its place.
+                let next = self.suggestions.get(i).or(self.suggestions.last());
+                if let Some(next) = next
+                    && ui.memory(|m| m.has_focus(Suggestion::id(ui, &gone)))
+                {
+                    let next = Suggestion::id(ui, &next.hosts);
+                    ui.memory_mut(|m| m.request_focus(next));
+                }
+                ui.request_repaint();
+            }
+            None => {}
         }
     }
 
@@ -491,7 +549,11 @@ impl App {
         let status = match (&session.phase, address) {
             (Phase::LookingUp, _) => format!("Looking up {}", session.host),
             (Phase::Failed(reason), _) => reason.clone(),
-            (Phase::Stopped, _) => "Stopped".to_owned(),
+            (Phase::Stopped, _) => match session.finished() {
+                Some(1) => "Stopped after 1 ping, as set".to_owned(),
+                Some(count) => format!("Stopped after {count} pings, as set"),
+                None => "Stopped".to_owned(),
+            },
             // With several targets, tell which one the figures are about.
             (Phase::Opened(summary), _) if session.tracks.len() > 1 => {
                 format!("{} · {summary}", session.title())
@@ -692,9 +754,6 @@ impl eframe::App for App {
                 _ => {}
             }
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&FOCUS_HOST)) {
-            ctx.memory_mut(|m| m.request_focus(Id::unique("host")));
-        }
         if let Some(Ok(result)) = self.opening.as_ref().map(Receiver::try_recv) {
             self.opening = None;
             match result {
@@ -709,10 +768,19 @@ impl eframe::App for App {
         if dropped.is_some() {
             self.read_log(&ctx, dropped);
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&OPEN_LOG)) {
+        // While a dialog is open, the keyboard belongs to that.
+        let keys = !self.dialogs.is_open();
+        if keys && ctx.input_mut(|i| i.consume_shortcut(&FOCUS_HOST)) {
+            ctx.memory_mut(|m| m.request_focus(Id::unique("host")));
+        }
+        if keys && ctx.input_mut(|i| i.consume_shortcut(&OPEN_LOG)) {
             self.read_log(&ctx, None);
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape))
+        if keys && ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
+            self.open_settings(&ctx);
+        }
+        if keys
+            && ctx.input(|i| i.key_pressed(Key::Escape))
             && let Some(session) = &mut self.session
         {
             // First back to what is live, so that a look back can be ended
@@ -724,7 +792,8 @@ impl eframe::App for App {
             }
         }
         // Arrow keys belong to whatever has the focus.
-        if let Some(session) = &self.session
+        if keys
+            && let Some(session) = &self.session
             && ctx.memory(|m| m.focused().is_none())
         {
             for (key, forward) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
@@ -753,7 +822,11 @@ impl eframe::App for App {
         // In a narrow window the host field needs the room.
         let open_size = themes.height();
         let has_room = window.width() >= 500.0;
-        let left_of_themes = if has_room { open_size + 20.0 } else { 16.0 };
+        let left_of_themes = if has_room {
+            2.0 * (open_size + 8.0) + 12.0
+        } else {
+            16.0
+        };
         let docked = Rect::from_min_max(
             window.min + vec2(MARGIN, MARGIN),
             pos2(
@@ -781,18 +854,21 @@ impl eframe::App for App {
             self.start_screen(ui, field, open, &palette, &motion);
         }
         self.command_bar(ui, field, &palette, &motion);
-        self.theme_switch(ui, themes, &palette, &motion);
         let shown = if has_room { 1.0 } else { 1.0 - open * 2.0 };
         if shown > 0.0 {
-            let right = themes.left() - 8.0;
-            let rect = Rect::from_x_y_ranges(right - open_size..=right, themes.y_range());
+            // From the theme switch to the left.
+            let place = |i: f32| {
+                let right = themes.left() - 8.0 - i * (open_size + 8.0);
+                Rect::from_x_y_ranges(right - open_size..=right, themes.y_range())
+            };
+            let tonal = Surface::Tonal;
             if self
                 .open_log
                 .show(
                     ui,
-                    rect,
+                    place(1.0),
                     "Open log",
-                    Surface::Tonal,
+                    tonal,
                     shown,
                     &palette,
                     &motion,
@@ -803,7 +879,25 @@ impl eframe::App for App {
             {
                 self.read_log(&ctx, None);
             }
+            if self
+                .open_settings
+                .show(
+                    ui,
+                    place(0.0),
+                    "Settings",
+                    tonal,
+                    shown,
+                    &palette,
+                    &motion,
+                    icons::gear,
+                )
+                .on_hover_text("Settings (Ctrl+,)")
+                .clicked()
+            {
+                self.open_settings(&ctx);
+            }
         }
+        self.theme_switch(ui, themes, &palette, &motion);
 
         if let Some(problem) = &self.problem {
             let (pos, anchor) = if open < 0.5 {
@@ -819,6 +913,9 @@ impl eframe::App for App {
             };
             let font = theme::text(14.0);
             ui.painter().text(pos, anchor, problem, font, palette.lost);
+        }
+        if let Some(settings) = self.dialogs.show(&ctx, &palette, &motion) {
+            self.saved.settings = settings;
         }
         if motion.moving() {
             ctx.request_repaint();
@@ -844,6 +941,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::IpVersion;
     use egui_kittest::{Harness, kittest::Queryable};
 
     fn latencies(count: usize) -> Vec<Option<f32>> {
@@ -867,6 +965,7 @@ mod tests {
                 let saved = Saved {
                     theme,
                     recent: vec!["example.com".into()],
+                    settings: Settings::default(),
                 };
                 let mut app = App::with(&cc.egui_ctx, saved);
                 if samples > 0 {
@@ -895,9 +994,338 @@ mod tests {
         ] {
             let mut harness = harness([1120.0, 720.0], theme, 0);
             harness.get_by_label("Start");
-            harness.get_by_label("8.8.8.8");
+            harness.get_by_label("1.1.1.1 8.8.8.8");
             shot(&mut harness, name);
         }
+    }
+
+    /// What the first version saved.
+    #[test]
+    fn older_settings_can_be_read() {
+        #[derive(Default)]
+        struct Memory(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Memory {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.to_owned(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        let mut memory = Memory::default();
+        let mut load = |text: &str| {
+            eframe::Storage::set_string(&mut memory, eframe::APP_KEY, text.to_owned());
+            Saved::load(&memory)
+        };
+        let saved = load("(theme:Dark,recent:[\"example.com\"])");
+        assert_eq!(saved.theme, ThemePreference::Dark);
+        assert_eq!(saved.recent, ["example.com"]);
+        assert_eq!(saved.settings, Settings::default());
+        // Some that are missing, and one outside the limits.
+        let saved = load("(recent:[\"a.example\"],settings:(size:100))");
+        assert_eq!(saved.settings.size, 100);
+        let saved = load("(recent:[\"a.example\"],settings:(ttl:0))");
+        assert_eq!(saved.settings, Settings::default());
+        assert_eq!(saved.recent, ["a.example"]);
+    }
+
+    /// The suggestions from left to right.
+    fn suggestions(harness: &Harness<'static, App>) -> Vec<String> {
+        let suggestions = harness.state().suggestions.iter();
+        suggestions.map(|s| s.hosts.clone()).collect()
+    }
+
+    #[test]
+    fn recent_hosts_can_be_removed() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().saved.recent = vec!["a.example".into(), "b.example".into()];
+        harness.run_steps(60);
+        let example = "1.1.1.1 8.8.8.8";
+        let common = "1.1.1.1";
+        assert_eq!(
+            suggestions(&harness),
+            [example, "a.example", "b.example", common]
+        );
+        // What is always there has no cross.
+        harness.get_by_label(example).hover();
+        harness.run_steps(60);
+        assert!(harness.query_by_label_contains("Remove").is_none());
+        let before = harness.get_by_label("a.example").rect();
+        harness.get_by_label("a.example").hover();
+        harness.run_steps(60);
+        assert_eq!(harness.get_by_label("a.example").rect(), before);
+        shot(&mut harness, "recent-cross");
+        harness.get_by_label("Remove a.example").click();
+        harness.run_steps(60);
+        assert_eq!(
+            suggestions(&harness),
+            [example, "b.example", common, "8.8.8.8"]
+        );
+        assert!(harness.state().session.is_none());
+
+        // The same with the keyboard, which goes on with the next one.
+        harness.state_mut().saved.recent.push("c.example".into());
+        harness.run_steps(60);
+        harness.get_by_label("b.example").focus();
+        harness.run_steps(60);
+        harness.get_by_label("Remove b.example");
+        shot(&mut harness, "recent-focus");
+        for _ in 0..2 {
+            harness.key_press(Key::Delete);
+            harness.run_steps(60);
+        }
+        assert!(harness.state().saved.recent.is_empty());
+        assert_eq!(suggestions(&harness), [example, common, "8.8.8.8"]);
+        // And does nothing to those that stay.
+        harness.key_press(Key::Delete);
+        harness.run_steps(60);
+        assert_eq!(suggestions(&harness).len(), 3);
+        assert!(harness.get_by_label(common).is_focused());
+    }
+
+    #[test]
+    fn the_examples_have_the_ip_version_that_is_set() {
+        let mut harness = harness([420.0, 660.0], ThemePreference::Dark, 0);
+        harness.state_mut().saved.settings.ip = IpVersion::V6;
+        harness.run_steps(60);
+        let example = "2606:4700:4700::1111 2001:4860:4860::8888";
+        assert_eq!(suggestions(&harness)[0], example);
+        shot(&mut harness, "start-ipv6");
+    }
+
+    fn press(harness: &mut Harness<'static, App>, modifiers: Modifiers, key: Key) {
+        harness.key_press_modifiers(modifiers, key);
+        harness.run_steps(60);
+    }
+
+    fn type_text(harness: &mut Harness<'static, App>, text: &str) {
+        harness.event(egui::Event::Text(text.to_owned()));
+        harness.run_steps(60);
+    }
+
+    #[test]
+    fn dialogs_fit_any_window() {
+        let dark = ThemePreference::Dark;
+        let light = ThemePreference::Light;
+        for (size, theme, samples, name) in [
+            ([1120.0, 720.0], light, 200, "light"),
+            ([1120.0, 720.0], dark, 200, "dark"),
+            ([420.0, 660.0], light, 0, "smallest-light"),
+            ([420.0, 660.0], dark, 0, "smallest-dark"),
+            // As with a larger zoom.
+            ([420.0, 400.0], dark, 0, "low"),
+        ] {
+            let mut harness = harness(size, theme, samples);
+            harness.get_by_label("Settings").click();
+            harness.run_steps(60);
+            harness.get_by_label("Interval");
+            shot(&mut harness, &format!("settings-{name}"));
+            harness.get_by_label("About").click();
+            harness.run_steps(60);
+            harness.get_by_label("Apps by Lani");
+            shot(&mut harness, &format!("about-{name}"));
+            for label in ["Third-party licenses", "Claude", "Orbit Culture"] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(rect.left() >= 20.0 && rect.right() <= size[0] - 20.0);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_are_changed_with_the_keyboard() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 30);
+        press(&mut harness, Modifiers::COMMAND, Key::Comma);
+        // The first field is ready to be typed over.
+        type_text(&mut harness, "0");
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        harness.get_by_label("Must be a number from 0.001 to 86400");
+        shot(&mut harness, "settings-wrong");
+        assert!(harness.state().dialogs.is_open());
+        assert_eq!(harness.state().saved.settings, Settings::default());
+        // It got the focus back.
+        assert!(harness.get_by_label("Interval").is_focused());
+        type_text(&mut harness, "0,5");
+        let error = harness.query_by_label_contains("Must be");
+        assert!(error.is_none());
+        press(&mut harness, Modifiers::NONE, Key::Tab);
+        type_text(&mut harness, "2");
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        assert!(!harness.state().dialogs.is_open());
+        assert!(harness.query_by_label("Interval").is_none());
+        let settings = &harness.state().saved.settings;
+        assert_eq!(settings.interval.as_millis(), 500);
+        assert_eq!(settings.timeout.as_millis(), 2000);
+        // The pings that are under way go on as they are.
+        let session = harness.state().session.as_ref().unwrap();
+        assert!(session.is_active() && session.interval.as_secs() == 1);
+    }
+
+    #[test]
+    fn settings_can_be_restored_and_cancelled() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 30);
+        let changed = Settings {
+            ttl: 5,
+            routers: false,
+            ..Settings::default()
+        };
+        harness.state_mut().saved.settings = changed.clone();
+        let mut click = |label: &str| {
+            // The log behind it has a button to save as well.
+            harness.get_all_by_label(label).last().unwrap().click();
+            harness.run_steps(60);
+            harness.state().saved.settings.clone()
+        };
+        click("Settings");
+        click("IPv6");
+        assert_eq!(click("Restore defaults"), changed);
+        assert_eq!(click("Cancel"), changed);
+        click("Settings");
+        click("Restore defaults");
+        assert_eq!(click("Save"), Settings::default());
+        click("Settings");
+        click("IPv6");
+        click("Do not look for routers");
+        let saved = click("Save");
+        assert!(saved.ip == IpVersion::V6 && !saved.routers);
+
+        // Clicking beside it closes it, but not if that would lose something.
+        let beside = pos2(100.0, 400.0);
+        click("Settings");
+        let mut choose = |label: &str| {
+            harness.get_by_label(label).click();
+            harness.run_steps(60);
+            harness.hover_at(beside);
+            harness.run_steps(1);
+            harness.drag_at(beside);
+            harness.run_steps(1);
+            harness.drop_at(beside);
+            harness.run_steps(60);
+            harness.state().dialogs.is_open()
+        };
+        assert!(choose("IPv4"));
+        assert!(!choose("IPv6"));
+        // The graph behind it was not clicked.
+        assert!(harness.state().graph.pinned().is_none());
+    }
+
+    #[test]
+    fn a_dialog_keeps_the_keyboard_to_itself() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 30);
+        harness.get_by_label("Settings").focus();
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        assert!(harness.get_by_label("Interval").is_focused());
+        let dialog = egui::LayerId::new(egui::Order::Foreground, Id::unique("dialog"));
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..30 {
+            harness.key_press(Key::Tab);
+            harness.run_steps(3);
+            let focused = harness.ctx.memory(|m| m.focused());
+            let Some(id) = focused else { continue };
+            let response = harness.ctx.read_response(id).unwrap();
+            assert_eq!(response.layer_id, dialog, "{:?}", response.rect);
+            seen.insert(id);
+        }
+        // Five fields, two choices and four buttons.
+        assert_eq!(seen.len(), 5 + 3 + 2 + 4);
+
+        // To the other page and back.
+        harness.get_by_label("About").focus();
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        assert!(harness.get_by_label("Back to settings").is_focused());
+        press(&mut harness, Modifiers::NONE, Key::Space);
+        assert!(harness.get_by_label("About").is_focused());
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        press(&mut harness, Modifiers::NONE, Key::Escape);
+        harness.get_by_label("Interval");
+        press(&mut harness, Modifiers::NONE, Key::Escape);
+        assert!(!harness.state().dialogs.is_open());
+        // Escape was for the dialog, and the focus is where it was.
+        let session = harness.state().session.as_ref().unwrap();
+        assert!(session.is_active());
+        assert!(harness.get_by_label("Settings").is_focused());
+    }
+
+    #[test]
+    fn the_links_lead_to_the_right_pages() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.get_by_label("Settings").click();
+        harness.run_steps(60);
+        harness.get_by_label("About").click();
+        harness.run_steps(60);
+        harness.get_by_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+        for (label, url) in [
+            ("Website", "https://apps.lani78.com/lagtective/"),
+            (
+                "Release notes",
+                "https://apps.lani78.com/lagtective/releases/",
+            ),
+            ("Source code", "https://github.com/Lani/lagtective"),
+            (
+                "Third-party licenses",
+                "https://apps.lani78.com/lagtective/licenses/",
+            ),
+            ("GNU AGPL 3.0", "https://www.gnu.org/licenses/agpl-3.0.html"),
+            ("Claude", "https://claude.ai"),
+            ("Orbit Culture", "https://www.orbitculture.com"),
+        ] {
+            harness.get_by_label(label).click();
+            let mut opened = Vec::new();
+            for _ in 0..5 {
+                harness.step();
+                for command in &harness.output().platform_output.commands {
+                    if let egui::OutputCommand::OpenUrl(open) = command {
+                        opened.push(open.url.clone());
+                    }
+                }
+            }
+            assert_eq!(opened, [url], "{label}");
+        }
+        harness.get_by_label("Orbit Culture").hover();
+        harness.run_steps(60);
+        shot(&mut harness, "about-link");
+    }
+
+    #[test]
+    fn dialogs_respect_reduced_motion() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        let system = harness.state().system.clone();
+        system.reduced_motion.store(1, Ordering::Relaxed);
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.open_settings(&ctx);
+        // One frame to measure it.
+        harness.run_steps(2);
+        let place = harness.get_by_label("Cancel").rect();
+        harness.run_steps(30);
+        assert_eq!(harness.get_by_label("Cancel").rect(), place);
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Cancel").is_none());
+    }
+
+    /// With a longer interval the pings are as far apart on the screen, and get
+    /// the same marks.
+    #[test]
+    fn long_intervals_get_a_longer_view() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        let config = lagtective_core::Config {
+            interval: std::time::Duration::from_secs(10),
+            ..lagtective_core::Config::default()
+        };
+        let app = harness.state_mut();
+        app.graph.make_room(config.interval);
+        let session = Session::recorded_with(config, "example.com", &latencies(200));
+        app.host.clone_from(&session.host);
+        app.session = Some(session);
+        harness.run_steps(90);
+        let (from, to) = harness.state().graph.in_view();
+        assert!((to - from - 600.0).abs() < 1.0, "{from} {to}");
+        shot(&mut harness, "interval-long");
     }
 
     #[test]
@@ -995,7 +1423,7 @@ mod tests {
         harness.state_mut().show_log(session.unwrap());
         harness.run_steps(90);
         // It is a file already, and not running.
-        assert!(harness.query_by_label("Save").is_none());
+        assert!(harness.query_by_label("Cancel").is_none());
         harness.get_by_label("Start");
         shot(&mut harness, "log-light");
         harness.hover_at(pos2(690.0, 500.0));

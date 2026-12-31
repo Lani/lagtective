@@ -113,19 +113,19 @@ when the release is due.
 
 ## Step 3: Easier to start, settings and about (M)
 
-- [ ] **Several hosts:** change the hint in the field to "Hosts or IP addresses",
+- [x] **Several hosts:** change the hint in the field to "Hosts or IP addresses",
       which is shorter than today, and make `1.1.1.1  8.8.8.8` the first
       suggestion below it. An example teaches this better than a longer text,
       which would be cut off in small windows
-- [ ] **Remove a recent host:** a cross at the right of the entry when it is
+- [x] **Remove a recent host:** a cross at the right of the entry when it is
       pointed at or has the focus, and the Delete key. The entry keeps its size,
       and the others close the gap. The built-in suggestions have no cross
-- [ ] **Settings**, the first dialog, behind a gear next to the theme switch:
+- [x] **Settings**, the first dialog, behind a gear next to the theme switch:
   - Interval, timeout, packet size, TTL, IPv4 or IPv6, stop after a number of
     pings, and whether to look for routers, as in the command line
   - Later also the shortcut, game mode and where recordings are kept
   - Changes apply to the next start. One button restores the defaults
-- [ ] **About**, opened from the settings: icon, version, links to the website, the
+- [x] **About**, opened from the settings: icon, version, links to the website, the
       source, the release notes and the licenses, and the "Apps by Lani" logo.
       The AGPL wants the copyright, the license and where to get the source shown
   - At the bottom: "Made with Claude & (sign of the horns)". "Claude" is text and
@@ -137,7 +137,7 @@ when the release is due.
     [need approval](https://www.anthropic.com/legal/trademark-guidelines)
   - No splash screen: the app starts at once, and it would only be in the way.
     The logo fits there in an app that needs time to load
-- [ ] The app assumes one ping per second in a few places, such as what counts as
+- [x] The app assumes one ping per second in a few places, such as what counts as
       a recent outage. Take the interval from the session there
 
 ## Step 4: Game mode and "I had lag now" (L)
@@ -255,6 +255,28 @@ one a game uses. Documentation should say how to find a nearby host instead.
     as people install it
 - [ ] Tell about new versions, but only if the user turned that on, as it contacts
       GitHub
+
+## Step 8: Sounds (S)
+
+Hear it without looking away from the game. Builds on the settings (step 3) and
+game mode (step 4).
+
+- [ ] **Slow ping:** a sound when a ping takes longer than a number of
+      milliseconds that the user sets. Off until turned on
+  - Sound as soon as the limit has passed, without waiting for the reply. A lost
+    ping counts too, as it is worse than a slow one
+  - Only for hosts. A router may answer slowly without anything being wrong
+  - One sound for a spell of lag, not one for every ping in it, and one for all
+    hosts together
+- [ ] **Lag marked:** a sound that confirms that "I had lag now" was registered
+      (step 4). It must be easy to tell from the slow ping
+- [ ] **Configurable** in the settings, each sound by itself: on or off, a few
+      built-in sounds or a file of your own, the volume, and a button to hear it
+- [ ] Work in game mode, with the window closed, without taking the focus from
+      the game. Check that they can be heard over one, and that they fit within
+      the cost goals of step 4
+- [ ] Make the built-in sounds for the app, or take ones whose license allows it.
+      Playing sound on Linux may add to what the app needs, so update the README
 
 ## Smaller things
 

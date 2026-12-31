@@ -1,5 +1,7 @@
 //! The live latency graph.
 
+use std::time::Duration;
+
 use eframe::egui::{
     self, Align2, CursorIcon, Mesh, Painter, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind,
     Ui, WidgetInfo, epaint::PathStroke, pos2, vec2,
@@ -100,6 +102,8 @@ pub struct View {
     pub end: f64,
     /// Points per second.
     pub scale: f64,
+    /// Points between two pings.
+    per_ping: f32,
     /// Latency at the top of the plot.
     top: f32,
 }
@@ -129,6 +133,16 @@ impl Graph {
         let zoom = self.zoom;
         *self = Self::default();
         self.zoom = zoom;
+    }
+
+    /// Zoom out if the pings are so far apart that hardly any would be in view.
+    pub fn make_room(&mut self, interval: Duration) {
+        let least = 10.0 * interval.as_secs_f64();
+        if self.zoom.target.exp() < least * 0.999 {
+            let (min, max) = SPAN_LIMITS;
+            let span = SPANS.into_iter().find(|span| *span >= least);
+            self.zoom.jump(span.unwrap_or(least).clamp(min, max).ln());
+        }
     }
 
     /// Fit all of a session that is over, as far as zooming out goes.
@@ -282,6 +296,7 @@ impl Graph {
             plot,
             end: self.clock.pos - back,
             scale: f64::from(plot.width()) / span,
+            per_ping: (f64::from(plot.width()) / span * session.interval.as_secs_f64()) as f32,
             top: 0.0,
         };
         let from = samples.partition_point(|s| s.sent < view.time(rect.left()));
@@ -792,7 +807,7 @@ fn draw_losses(
         }
         let newest = i == samples.len();
         let opacity = if newest && i - first == 1 { head } else { 1.0 };
-        let half = (view.scale as f32 * 0.5).clamp(1.0, 8.0);
+        let half = (view.per_ping * 0.5).clamp(1.0, 8.0);
         let last = view.x(samples[i - 1].sent);
         let last = if newest && i - first > 1 {
             lerp(view.x(samples[i - 2].sent), last, head)
@@ -824,7 +839,7 @@ fn draw_losses(
             let stroke = Stroke::new(2.0, color.gamma_multiply(opacity * view.edge(x)));
             draw_mark(painter, c, r, lost, stroke);
         };
-        if view.scale >= 11.0 {
+        if view.per_ping >= 11.0 {
             for sample in &samples[first..i] {
                 mark(view.x(sample.sent));
             }
@@ -858,7 +873,7 @@ fn draw_line(
     // With many samples per pixel, keep the extremes of each slice of time.
     // Slices have fixed bounds, or the line would shimmer while it scrolls.
     let slice = (1.5 / view.scale).max(1e-9).log2().ceil().exp2();
-    let dense = view.scale < 1.0;
+    let dense = view.per_ping < 1.0;
     let mut i = range.start;
     while i < range.end {
         let Ok(ms) = samples[i].result else {
@@ -936,7 +951,7 @@ fn draw_line(
         }
         // Dots show where the measurements are, once there is room for them.
         // A lone reply between losses has no line, so it always gets one.
-        let room = smoothstep(9.0, 18.0, view.scale as f32);
+        let room = smoothstep(9.0, 18.0, view.per_ping);
         let radius = if points.len() == 1 { 2.5 } else { 2.75 * room };
         if radius > 1.4 && !dense {
             for p in points.iter().filter(|p| p.x <= end.x + 0.5) {

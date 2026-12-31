@@ -1,8 +1,10 @@
 //! The few controls the app needs, drawn from scratch.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Id, Key, Modifiers, Painter, Pos2, Rect, Response, Role,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2,
+    text::{CCursor, CCursorRange},
+    vec2,
 };
 
 use crate::icons;
@@ -37,6 +39,24 @@ pub fn text_on_baseline(
     painter.text(pos2(pos.x, top), Align2::LEFT_TOP, text, font, color)
 }
 
+/// Text that screen readers and tests find as well. `key` tells it apart from
+/// other text nearby.
+pub fn label(
+    ui: &Ui,
+    key: &str,
+    pos: Pos2,
+    anchor: Align2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> Rect {
+    let rect = ui.painter().text(pos, anchor, text, font, color);
+    let id = ui.scope_id().with(("label", key));
+    ui.interact(rect, id, Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    rect
+}
+
 /// Hover and press feedback shared by all buttons.
 pub struct Touch {
     hover: Spring,
@@ -64,13 +84,30 @@ impl Touch {
     }
 }
 
-/// A quiet text button.
+/// What a [`TextButton`] is for.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Kind {
+    #[default]
+    Quiet,
+    /// The one that a dialog is about.
+    Main,
+    /// Opens a page in the browser.
+    Link,
+}
+
+/// A button with a label, quiet unless it is the main one.
 #[derive(Default)]
 pub struct TextButton {
     touch: Touch,
+    kind: Kind,
 }
 
 impl TextButton {
+    pub fn new(kind: Kind) -> Self {
+        let touch = Touch::default();
+        Self { touch, kind }
+    }
+
     pub fn width(ui: &Ui, label: &str) -> f32 {
         let galley =
             ui.painter()
@@ -92,11 +129,19 @@ impl TextButton {
         let response = ui
             .interact(rect, ui.scope_id().with(id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        let role = if self.kind == Kind::Link {
+            Role::Link
+        } else {
+            Role::Button
+        };
+        response.widget_info(|| WidgetInfo::labeled(role, true, label));
         let (hover, press) = self.touch.step(&response, motion);
-        let fill = palette
-            .tonal
-            .lerp_to_gamma(palette.muted, 0.12 * hover + 0.1 * press);
+        let (fill, color) = if self.kind == Kind::Main {
+            (palette.ink, palette.raised)
+        } else {
+            (palette.tonal, palette.ink)
+        };
+        let fill = fill.lerp_to_gamma(palette.muted, 0.12 * hover + 0.1 * press);
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(opacity);
         painter.rect_filled(rect.shrink(press), pill(rect.height()), fill);
@@ -105,10 +150,245 @@ impl TextButton {
             Align2::CENTER_CENTER,
             label,
             theme::strong(13.0),
-            palette.ink,
+            color,
         );
         focus_ring(ui, &response, palette);
         response
+    }
+}
+
+/// What was done with a [`Suggestion`].
+#[derive(Clone, Copy, PartialEq)]
+pub enum Picked {
+    Chosen,
+    Removed,
+}
+
+/// Hosts to start with. Those that were used before can be removed, with the
+/// cross that appears when they are pointed at or have the focus.
+pub struct Suggestion {
+    /// Separated by a space.
+    pub hosts: String,
+    touch: Touch,
+    cross: Spring,
+    on_cross: Spring,
+    /// From the middle of the row to its left end, to close a gap.
+    place: Spring,
+}
+
+impl Suggestion {
+    /// Width of the end that removes it.
+    const CROSS: f32 = 24.0;
+
+    pub fn new(hosts: &str) -> Self {
+        Self {
+            hosts: hosts.to_owned(),
+            touch: Touch::default(),
+            cross: Spring::new(0.0),
+            on_cross: Spring::new(0.0),
+            place: Spring::new(f64::NAN),
+        }
+    }
+
+    /// Two hosts are easier to tell apart with more room between them.
+    fn text(hosts: &str) -> String {
+        hosts.replace(' ', "  ")
+    }
+
+    pub fn width(ui: &Ui, hosts: &str) -> f32 {
+        TextButton::width(ui, &Self::text(hosts))
+    }
+
+    pub fn id(ui: &Ui, hosts: &str) -> Id {
+        ui.scope_id().with(("suggestion", hosts))
+    }
+
+    /// `middle` is the middle of the row, and `left` how far from there this
+    /// one belongs.
+    #[expect(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        middle: Pos2,
+        left: f32,
+        size: egui::Vec2,
+        removable: bool,
+        palette: &Palette,
+        motion: &Motion,
+    ) -> Option<Picked> {
+        if self.place.pos.is_nan() {
+            self.place.jump(f64::from(left));
+        }
+        let left = self.place.toward(f64::from(left), motion, SNAPPY);
+        let rect = Rect::from_min_size(middle + vec2(left, -size.y / 2.0), size);
+        let response = ui
+            .interact(rect, Self::id(ui, &self.hosts), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &self.hosts));
+
+        let mut picked = response.clicked().then_some(Picked::Chosen);
+        let offered = removable && (response.contains_pointer() || response.has_focus());
+        let mut on_cross = false;
+        if offered {
+            let end = rect.with_min_x(rect.right() - Self::CROSS);
+            // Not for the Tab key, as the Delete key does the same.
+            let cross = ui
+                .interact(end, response.id.with("cross"), Sense::CLICK)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Remove (Delete)");
+            let label = format!("Remove {}", self.hosts);
+            cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            on_cross = cross.hovered();
+            let key = || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
+            if cross.clicked() || response.has_focus() && key() {
+                picked = Some(Picked::Removed);
+            }
+        }
+        let on = |b: bool| f64::from(u8::from(b));
+        let cross = self.cross.toward(on(offered), motion, SNAPPY);
+        let on_cross = self.on_cross.toward(on(on_cross), motion, 0.16);
+        let (hover, press) = self.touch.step(&response, motion);
+        let hover = hover.max(on_cross);
+
+        let fill = palette
+            .tonal
+            .lerp_to_gamma(palette.muted, 0.12 * hover + 0.1 * press);
+        let painter = ui.painter();
+        painter.rect_filled(rect.shrink(press), pill(rect.height()), fill);
+        // The text makes room for the cross, so that the size stays the same.
+        painter.text(
+            rect.center() - vec2(6.0 * cross, 0.0),
+            Align2::CENTER_CENTER,
+            Self::text(&self.hosts),
+            theme::strong(13.0),
+            palette.ink,
+        );
+        if cross > 0.01 {
+            let color = palette.muted.lerp_to_gamma(palette.ink, on_cross);
+            let at = pos2(rect.right() - 13.0, rect.center().y);
+            icons::cross(painter, at, color.gamma_multiply(cross));
+        }
+        focus_ring(ui, &response, palette);
+        picked
+    }
+}
+
+/// A short text field with its unit, for a dialog.
+pub struct Field {
+    focused: bool,
+    focus: Spring,
+}
+
+impl Default for Field {
+    fn default() -> Self {
+        Self {
+            focused: false,
+            focus: Spring::new(0.0),
+        }
+    }
+}
+
+impl Field {
+    #[expect(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        id: Id,
+        label: &str,
+        unit: &str,
+        text: &mut String,
+        wrong: bool,
+        palette: &Palette,
+        motion: &Motion,
+    ) -> Response {
+        let focused = ui.memory(|m| m.has_focus(id));
+        let focus = self
+            .focus
+            .toward(f64::from(u8::from(focused)), motion, SNAPPY);
+        let border = palette.hairline.lerp_to_gamma(palette.ink, focus);
+        let border = if wrong { palette.lost } else { border };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            pill(rect.height()),
+            palette.ground,
+            Stroke::new(1.0 + 0.75 * focus, border),
+            StrokeKind::Inside,
+        );
+        let unit = painter.text(
+            rect.right_center() - vec2(14.0, 0.0),
+            Align2::RIGHT_CENTER,
+            unit,
+            theme::text(13.0),
+            palette.muted,
+        );
+        // Clicking anywhere in it is meant for the text.
+        let around = ui
+            .interact(rect, id.with("around"), Sense::CLICK)
+            .on_hover_cursor(egui::CursorIcon::Text);
+        let place = Rect::from_min_max(
+            rect.min + vec2(14.0, 2.0),
+            pos2(unit.left() - 5.0, rect.bottom() - 2.0),
+        );
+        let response = ui.put(
+            place,
+            TextEdit::singleline(text)
+                .id(id)
+                .font(theme::strong(14.0))
+                .frame(egui::Frame::NONE)
+                .align(Align2::RIGHT_CENTER)
+                .desired_width(place.width()),
+        );
+        ui.ctx()
+            .accesskit_node_builder(id, |node| node.set_label(label));
+        let gained = response.has_focus() && !self.focused;
+        self.focused = response.has_focus();
+        let by_keyboard = gained && !ui.input(|i| i.pointer.any_down());
+        if by_keyboard || around.clicked() {
+            response.request_focus();
+            // Ready to type another number.
+            if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+                let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), id);
+            }
+        }
+        response
+    }
+}
+
+/// A word in a line of text, or an icon, that opens a page in the browser.
+#[derive(Default)]
+pub struct Link {
+    touch: Touch,
+}
+
+impl Link {
+    /// Returns the colour to draw what is in `rect` with.
+    #[expect(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        label: &str,
+        hint: &str,
+        url: &str,
+        palette: &Palette,
+        motion: &Motion,
+    ) -> Color32 {
+        let id = ui.scope_id().with(("link", label));
+        let response = ui
+            .interact(rect.expand2(vec2(3.0, 5.0)), id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(hint);
+        response.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));
+        let (hover, _) = self.touch.step(&response, motion);
+        if response.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+        focus_ring(ui, &response, palette);
+        palette.muted.lerp_to_gamma(palette.ink, hover)
     }
 }
 
@@ -280,6 +560,8 @@ pub enum Icon {
 
 pub enum Segment {
     Text(&'static str),
+    /// Text that means nothing by itself, and what it does.
+    Named(&'static str, &'static str),
     Icon(Icon, &'static str),
 }
 
@@ -357,15 +639,18 @@ impl Segmented {
                 palette.muted
             };
             let label = match segment {
-                Segment::Text(label) => {
+                Segment::Text(text) | Segment::Named(text, _) => {
                     painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        label,
+                        text,
                         theme::strong(12.5),
                         color,
                     );
-                    label
+                    match segment {
+                        Segment::Named(_, label) => label,
+                        _ => text,
+                    }
                 }
                 Segment::Icon(icon, label) => {
                     let draw = match icon {
