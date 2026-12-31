@@ -1,7 +1,7 @@
 +++
 title = "Logs"
 description = "Save the pings of Lagtective to a file, open it later, and what is in it."
-weight = 3
+weight = 4
 +++
 
 ## Save {#save}

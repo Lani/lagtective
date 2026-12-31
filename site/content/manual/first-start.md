@@ -10,7 +10,7 @@ Windows or `./lagtective` on Linux.
 {{ <shot name="start" alt="The start screen with a field for a host, and 1.1.1.1 and 8.8.8.8 as suggestions below it." /> }}
 
 Type a host and press <kbd>Enter</kbd>, or click a suggestion. If you don’t know what
-to use, type:
+to use, click the first one, or type:
 
 ```
 1.1.1.1 8.8.8.8
@@ -21,6 +21,8 @@ than one: if only one of them has a problem, your connection is fine.
 
 - You can type up to four hosts, with spaces between them. A web address that you paste
   works too.
+- Hosts that you have used are suggested. To remove one, point at it and click the cross,
+  or select it with <kbd>Tab</kbd> and press <kbd>Delete</kbd>.
 - To look at a game, add its server, or a host near it. Many game servers ignore
   pings. If you get no reply at all, that is probably why.
 
@@ -47,6 +49,8 @@ Closing the app or starting anew throws the pings away, unless you
 | <kbd>Esc</kbd> | Back to live, and then stop |
 | <kbd>Ctrl</kbd> <kbd>L</kbd> | Go to the host field |
 | <kbd>Ctrl</kbd> <kbd>O</kbd> | Open a saved log |
+| <kbd>Ctrl</kbd> <kbd>,</kbd> | Open the [settings](@/manual/settings.md) |
+| <kbd>Delete</kbd> | Remove the suggested host that is selected |
 | <kbd>←</kbd> <kbd>→</kbd> | Previous or next ping |
 | <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> | Previous or next spike or loss |
 

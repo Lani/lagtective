@@ -1,18 +1,19 @@
 +++
 title = "Manual"
-description = "How to use Lagtective: first start, reading the graph and the rows, logs and the command line."
+description = "How to use Lagtective: first start, reading the graph and the rows, settings, logs and the command line."
 template = "manual.html"
 page_template = "manual.html"
 sort_by = "weight"
 +++
 
-Lagtective pings one or more hosts once a second, together with the nearest
-routers on the way. When it gets slow or a ping is lost, it shows on which part of
+Lagtective pings one or more hosts once a second, unless you set another
+interval, together with the nearest routers on the way. When it gets slow or a ping is lost, it shows on which part of
 the way that happened.
 
 - [First start](@/manual/first-start.md): what to type, and what you see
 - [Graph and rows](@/manual/reading.md): what the colours mean, and how to tell where a
   delay came from
+- [Settings](@/manual/settings.md): how often to ping, and the rest
 - [Logs](@/manual/logs.md): save the pings, and look at them later
 - [Command line](@/manual/command-line.md): the same without a window
 

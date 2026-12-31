@@ -15,9 +15,6 @@ in the new folder.
 
 - The programs are not signed yet, so Windows may warn before it starts one. If
   you trust the download, choose **More info** and then **Run anyway**.
-- If Windows says that `VCRUNTIME140.dll` was not found, install the
-  [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-  (X64) from Microsoft.
 
 ## Linux {#linux}
 

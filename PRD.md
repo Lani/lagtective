@@ -1,7 +1,7 @@
 # Lagtective: product requirements and status
 
 What the product is for, what has been built, why it was built that way, and
-what is still open. Last updated 2026-12-31, after version 0.1.0.
+what is still open. Last updated 2026-12-31, at version 0.2.0.
 
 | For | Read |
 |---|---|
@@ -16,8 +16,8 @@ what is still open. Last updated 2026-12-31, after version 0.1.0.
 Lagtective shows whether a host answers, how fast, and how that changes over
 time. It is a command-line tool and a desktop app on top of one shared library. It runs on Linux and Windows without admin rights.
 
-The first public release is
-[0.1.0](https://github.com/Lani/lagtective/releases/tag/v0.1.0), of December
+The newest release is
+[0.2.0](https://github.com/Lani/lagtective/releases/tag/v0.2.0), of December
 2026. What comes next is in [PLAN.md](PLAN.md).
 
 ## Requirements
@@ -89,7 +89,7 @@ easy to understand, and never make the user wait for an animation.
 | Manual for what is released | Done |
 | Light and dark, readable on a phone and without JavaScript | Done |
 | No cookies or trackers, and nothing loaded from other sites | Done |
-| Published by itself on a change to `main` and on a release | Built; needs GitHub Pages to be turned on |
+| Published by itself on a change to `main` and on a release | Done |
 | Knowledge base | Not started |
 
 ## Not included
@@ -227,17 +227,6 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - The app keeps every result of every target in memory until the next start.
 - The app used about 15% of one core and 320 MB of memory in a release build on
   one Windows machine. Nobody has tried to lower this.
-- On Linux another program in the same login session can cut the app off from
-  D-Bus, so that it stops following the theme and reduced motion, and screen
-  readers lose it. Pinging is not affected. This is a flaw in zbus 5
-  ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)), which
-  the libraries we use still require. Once they move to zbus 6, update and remove
-  the exception in `deny.toml`.
-- The Windows programs need `VCRUNTIME140.dll` from Microsoft's Visual C++
-  Redistributable. Many computers have it, but a fresh Windows does not, so they
-  should fail to start there (seen in what 0.1.0 links to, not tried). The website
-  says what to do. Linking it into the programs (`-C target-feature=+crt-static`)
-  would solve it.
 
 ## How well it is tested
 

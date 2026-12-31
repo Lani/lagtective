@@ -1,0 +1,4 @@
+[target.'cfg(all(windows, target_env = "msvc"))']
+# Build Microsoft's C runtime into the programs, so that they do not need
+# VCRUNTIME140.dll, which a fresh Windows does not have.
+rustflags = ["-C", "target-feature=+crt-static"]

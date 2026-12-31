@@ -68,21 +68,19 @@ private ones have a monthly allowance, and only members can download releases.
 
 ## Step 2: Website (M)
 
-The first version is made, for what 0.1.0 can do. How to work on it is in
+The first version is up, for what 0.2.0 can do. How to work on it is in
 [DEVELOPMENT.md](DEVELOPMENT.md#website).
 
 On GitHub Pages, which is
 [free for public repositories](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages).
 
-- [ ] **apps.lani78.com**, in a repository of its own called `lani.github.io`: the
+- [x] **apps.lani78.com**, in a repository of its own called `lani.github.io`: the
       page "Apps by Lani" with a card for each app. In the DNS at WordPress.com it
       takes one CNAME record, `apps` → `lani.github.io`. Every project then
-      [gets its page below it](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/about-custom-domains-and-github-pages).
-      Made, in a pull request of that repository; done when that is merged
-- [ ] **An "Apps by Lani" logo** for the website and the about screens of all
+      [gets its page below it](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/about-custom-domains-and-github-pages)
+- [x] **An "Apps by Lani" logo** for the website and the about screens of all
       apps: a small line of text with a mark, that stays in the background. As
-      SVG, in light, dark and one colour, kept in that repository. Drawn, and in
-      the same pull request
+      SVG, in light, dark and one colour, kept in that repository
 - [ ] **apps.lani78.com/lagtective**, in this repository so that it changes along
       with the app:
   - [x] Landing page: what it answers in one sentence, a moving picture of the
@@ -92,7 +90,7 @@ On GitHub Pages, which is
   - [x] Downloads, with checksums and older versions, taken from the releases
   - [x] Release notes, made from `CHANGELOG.md`, so they are written once
   - [ ] Manual: first start, reading the graph and the rows, logs, the command
-        line (done); settings, game mode
+        line, settings (done); game mode
   - [ ] Knowledge base, one question per page, as people search for them: "Is it
         my Wi-Fi or my provider?", "What is a hop?", "How sure is the result?",
         "How do I complain to my provider?", "Which host is near my game?"
@@ -101,9 +99,8 @@ On GitHub Pages, which is
   - [x] Licenses, taken from the newest download
 - [x] At the bottom of every page: "Made with Claude & (sign of the horns)", with the
       links described under About below
-- [ ] Built from Markdown with [Zola](https://www.getzola.org), one program
-      without dependencies, and published by a workflow on every change. Made;
-      done when GitHub Pages is turned on for this repository and the site is up
+- [x] Built from Markdown with [Zola](https://www.getzola.org), one program
+      without dependencies, and published by a workflow on every change
 - [x] Look: colours and font of the app, light and dark, readable on a phone and
       without JavaScript
 
