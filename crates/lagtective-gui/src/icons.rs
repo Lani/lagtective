@@ -133,6 +133,34 @@ pub fn folder(painter: &Painter, c: Pos2, color: Color32) {
     painter.add(Shape::closed_line(points, Stroke::new(WIDTH, color)));
 }
 
+/// The settings: a gear.
+pub fn gear(painter: &Painter, c: Pos2, color: Color32) {
+    const TEETH: usize = 8;
+    let stroke = Stroke::new(WIDTH, color);
+    let step = TAU / TEETH as f32;
+    // Each tooth is narrower at its end. The corners are those of a drawing
+    // with the angle in parts of a tooth.
+    let outline: Vec<Point> = (0..TEETH)
+        .flat_map(|tooth| {
+            [(-0.29, 5.4), (-0.19, 7.25), (0.19, 7.25), (0.29, 5.4)].map(|(part, radius)| {
+                let at = Vec2::angled((tooth as f32 + part) * step) * radius;
+                (at.x, at.y, 0.75)
+            })
+        })
+        .collect();
+    let points = rounded(c, &outline, true);
+    painter.add(Shape::closed_line(points, stroke));
+    painter.circle_stroke(c, 2.25, stroke);
+}
+
+/// Remove this one: a small cross.
+pub fn cross(painter: &Painter, c: Pos2, color: Color32) {
+    const R: f32 = 3.0;
+    let stroke = Stroke::new(WIDTH, color);
+    path(painter, &[c + vec2(-R, -R), c + vec2(R, R)], stroke);
+    path(painter, &[c + vec2(-R, R), c + vec2(R, -R)], stroke);
+}
+
 /// Two sheets, which turn into a tick once copied.
 pub fn copy(painter: &Painter, c: Pos2, color: Color32, done: f32) {
     let sheets = (1.0 - done * 2.0).clamp(0.0, 1.0);

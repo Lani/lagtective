@@ -19,6 +19,7 @@ use lagtective_core::{
     find_path, format_span, is_gap,
 };
 
+use crate::settings::Settings;
 use crate::stretches::{self, Insight};
 
 /// More do not fit below the graph.
@@ -94,6 +95,8 @@ enum Message {
     Done(usize, u64, Result<f32, Missing>, Stats),
     Late(usize, u64, f32, Stats),
     Failed(String),
+    /// As many pings were sent as the settings allow, and all have a result.
+    Finished,
 }
 
 /// The pings of one host or router.
@@ -110,23 +113,23 @@ pub struct Track {
 }
 
 impl Track {
-    fn new(name: &str) -> Self {
+    fn new(name: &str, interval: Duration) -> Self {
         Self {
             name: name.to_owned(),
             address: None,
             hop: None,
             samples: Vec::new(),
             stats: Stats::default(),
-            interval: Config::default().interval,
+            interval,
             waiting: BTreeMap::new(),
         }
     }
 
-    fn of(target: &Target) -> Self {
+    fn of(target: &Target, interval: Duration) -> Self {
         Self {
             address: Some(target.address),
             hop: target.hop_number(),
-            ..Self::new(&target.host)
+            ..Self::new(&target.host, interval)
         }
     }
 
@@ -247,6 +250,8 @@ pub struct Session {
     /// As it is in the host field: one or more names.
     pub host: String,
     pub phase: Phase,
+    /// How it pings. Of an opened log, only the tracks know.
+    config: Config,
     /// The hosts, and then the routers. Never empty.
     pub tracks: Vec<Track>,
     shown: usize,
@@ -367,15 +372,20 @@ fn lock(archive: &Mutex<Archive>) -> MutexGuard<'_, Archive> {
 
 impl Session {
     /// `host` is what [`parse_hosts`] made of it.
-    pub fn start(host: String, ctx: &egui::Context) -> Self {
+    pub fn start(host: String, settings: &Settings, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
-        let mut session = Self::idle(host, Instant::now(), ZonedDateTime::now());
+        let config = settings.config();
+        let mut session = Self::idle(host, config, Instant::now(), ZonedDateTime::now());
         session.messages = Some(rx);
         let worker = Worker {
             stop: session.stop.clone(),
             tx,
             archive: session.archive.clone(),
+            config: session.config.clone(),
+            family: settings.family(),
+            routers: settings.routers,
             answered: AtomicBool::new(false),
+            pinging_routers: AtomicBool::new(false),
             ctx: ctx.clone(),
         };
         let hosts: Vec<_> = session.tracks.iter().map(|t| t.name.clone()).collect();
@@ -383,14 +393,16 @@ impl Session {
         session
     }
 
-    fn idle(host: String, epoch: Instant, started: ZonedDateTime) -> Self {
-        let mut tracks: Vec<_> = host.split_whitespace().map(Track::new).collect();
+    fn idle(host: String, config: Config, epoch: Instant, started: ZonedDateTime) -> Self {
+        let track = |name| Track::new(name, config.interval);
+        let mut tracks: Vec<_> = host.split_whitespace().map(track).collect();
         if tracks.is_empty() {
-            tracks.push(Track::new(""));
+            tracks.push(track(""));
         }
         Self {
             host,
             phase: Phase::LookingUp,
+            config,
             tracks,
             shown: 0,
             faults: Vec::new(),
@@ -434,7 +446,7 @@ impl Session {
         let faults = find_faults(&log);
         let summary = describe(&started, &end, &faults, others);
         let show_dates = started.date() != end.date();
-        let mut session = Self::idle(host, Instant::now(), started);
+        let mut session = Self::idle(host, Config::default(), Instant::now(), started);
         session.tracks = tracks;
         session.faults = faults;
         session.show_dates = show_dates;
@@ -481,14 +493,18 @@ impl Session {
         })
     }
 
+    /// How long after it was sent the result of a ping can still change.
+    fn until_final(&self) -> Duration {
+        self.config.timeout + self.config.late_window
+    }
+
     /// Begin and end of an outage of all hosts that goes on or was a moment
     /// ago. Its place may not be known yet.
     pub fn recent_outage(&self) -> Option<(f64, f64)> {
         if !self.is_active() {
             return None;
         }
-        let config = Config::default();
-        let recent = (config.timeout + config.late_window + 3 * config.interval).as_secs_f64();
+        let recent = (self.until_final() + 3 * self.config.interval).as_secs_f64();
         let hosts = self.tracks.iter().filter(|t| t.hop.is_none());
         let outages = hosts.map(|track| {
             let samples = &track.samples;
@@ -578,7 +594,9 @@ impl Session {
                     self.phase = Phase::Running;
                 }
                 Message::Routers(routers) => {
-                    self.tracks.extend(routers.iter().map(Track::of));
+                    let interval = self.config.interval;
+                    let routers = routers.iter().map(|t| Track::of(t, interval));
+                    self.tracks.extend(routers);
                 }
                 Message::Sent(track, seq, at, time) => {
                     let time = Timestamp::try_from(time).unwrap_or(self.started.timestamp());
@@ -613,6 +631,7 @@ impl Session {
                     self.end();
                     self.phase = Phase::Failed(reason);
                 }
+                Message::Finished => self.stop(),
             }
         }
         if changed {
@@ -644,6 +663,13 @@ impl Session {
         }
     }
 
+    /// How many pings it stopped after by itself, if it did.
+    pub fn finished(&self) -> Option<u64> {
+        let stats = &self.tracks[0].stats;
+        let done = |count: &u64| stats.sent + stats.not_sent >= *count;
+        self.config.count.filter(done)
+    }
+
     pub fn is_active(&self) -> bool {
         matches!(self.phase, Phase::LookingUp | Phase::Running)
     }
@@ -666,7 +692,9 @@ impl Session {
         let hosts = &self.tracks[0].samples;
         // Until there are enough, each one changes what is usual.
         let few = self.tracks.iter().any(|t| t.samples.len() <= 40);
-        let recent = hosts.last().map_or(0.0, |s| s.sent - 10.0);
+        // Those whose result is new, and the pings to others at the same time.
+        let recent = (self.until_final() + 5 * self.config.interval).as_secs_f64();
+        let recent = hosts.last().map_or(0.0, |s| s.sent - recent);
         let first = hosts.partition_point(|s| s.sent < recent);
         let half = self.tracks[0].interval.as_secs_f64() / 2.0;
         let from = match hosts.get(first) {
@@ -725,18 +753,24 @@ impl Session {
     /// A session that already ran, one probe per second. `None` is a loss.
     #[cfg(test)]
     pub fn recorded(host: &str, latencies: &[Option<f32>]) -> Self {
-        let age = latencies.len() as u64;
+        Self::recorded_with(Config::default(), host, latencies)
+    }
+
+    #[cfg(test)]
+    pub fn recorded_with(config: Config, host: &str, latencies: &[Option<f32>]) -> Self {
+        let interval = config.interval;
+        let age = interval * latencies.len() as u32;
         let started = ZonedDateTime::now()
-            .checked_sub(SignedDuration::from_secs(age as i64))
+            .checked_sub(SignedDuration::try_from(age).unwrap())
             .unwrap();
-        let epoch = Instant::now() - Duration::from_secs(age);
-        let mut session = Self::idle(host.to_owned(), epoch, started);
+        let epoch = Instant::now() - age;
+        let mut session = Self::idle(host.to_owned(), config, epoch, started);
         session.phase = Phase::Running;
         let target = Target::new(host, "93.184.215.14".parse().unwrap());
-        session.tracks = vec![Track::of(&target)];
+        session.tracks = vec![Track::of(&target, interval)];
         lock(&session.archive).add_targets(&[target]);
         for (i, latency) in latencies.iter().enumerate() {
-            session.record(i as f64, *latency);
+            session.record(i as f64 * interval.as_secs_f64(), *latency);
         }
         stretches::settle(&mut session.tracks, f64::MIN);
         session
@@ -747,7 +781,8 @@ impl Session {
     pub fn recorded_all(results: &[(Target, Vec<Option<f32>>)]) -> Self {
         let mut session = Self::recorded("", &vec![None; results[0].1.len()]);
         let (targets, _): (Vec<_>, Vec<_>) = results.iter().cloned().unzip();
-        session.tracks = targets.iter().map(Track::of).collect();
+        let second = session.config.interval;
+        session.tracks = targets.iter().map(|t| Track::of(t, second)).collect();
         let names = targets.iter().filter(|t| t.hop_number().is_none());
         session.host = names.map(|t| t.host.as_str()).collect::<Vec<_>>().join(" ");
         *lock(&session.archive) = Archive::default();
@@ -885,7 +920,8 @@ fn choose_tracks(log: &Log) -> (Vec<Vec<&Run>>, usize) {
 
 /// The probes of all runs, with times relative to `first`.
 fn read_track(runs: &[&Run], first: Timestamp) -> Track {
-    let mut track = Track::of(&runs[0].start.target);
+    let start = &runs[0].start;
+    let mut track = Track::of(&start.target, start.interval);
     let mut runs = runs.to_vec();
     runs.sort_by_key(|run| run.start.time);
     for run in runs {
@@ -917,8 +953,14 @@ struct Worker {
     stop: Arc<AtomicBool>,
     tx: Sender<Message>,
     archive: Arc<Mutex<Archive>>,
+    config: Config,
+    family: Family,
+    /// Whether to look for the routers on the way.
+    routers: bool,
     /// Whether any host has replied yet.
     answered: AtomicBool,
+    /// The routers were found, and are pinged now.
+    pinging_routers: AtomicBool,
     ctx: egui::Context,
 }
 
@@ -932,10 +974,8 @@ impl Worker {
     fn work(&self, hosts: &[String]) {
         let mut targets = Vec::new();
         for host in hosts {
-            let Ok(address) = lagtective_core::resolve(host, Family::Any) else {
-                return self.send(Message::Failed(format!(
-                    "Couldn’t find “{host}”. Check the spelling and your connection."
-                )));
+            let Ok(address) = lagtective_core::resolve(host, self.family) else {
+                return self.send(Message::Failed(self.why_not_found(host)));
             };
             targets.push((Target::new(host, address.ip()), address));
         }
@@ -944,14 +984,19 @@ impl Worker {
 
         let start = Instant::now();
         thread::scope(|scope| {
-            scope.spawn(|| self.ping_routers(&targets, start));
-            let mut errors = self.ping(&targets);
+            if self.routers {
+                scope.spawn(|| self.ping_routers(&targets, start));
+            }
+            let mut errors = self.ping(&targets, &self.config);
+            // After enough pings the routers stop by themselves, so that their
+            // last ones get a result too. Without the hosts they are of no use.
+            if !errors.is_empty() || !self.pinging_routers.load(Ordering::Relaxed) {
+                self.stop.store(true, Ordering::Relaxed);
+            }
             if errors.len() == targets.len() {
                 let e = errors.swap_remove(0);
                 self.send(Message::Failed(format!("Couldn’t start pinging: {e}")));
             }
-            // Without the hosts, the routers are of no use.
-            self.stop.store(true, Ordering::Relaxed);
         });
         let mut archive = lock(&self.archive);
         archive.ended = true;
@@ -961,7 +1006,20 @@ impl Worker {
             archive.fail(problem);
         }
         drop(archive);
-        self.ctx.request_repaint();
+        // If it was stopped or failed, nobody listens any more.
+        self.send(Message::Finished);
+    }
+
+    fn why_not_found(&self, host: &str) -> String {
+        let version = match self.family {
+            Family::V4 => "IPv4",
+            Family::V6 => "IPv6",
+            Family::Any => "",
+        };
+        if !version.is_empty() && lagtective_core::resolve(host, Family::Any).is_ok() {
+            return format!("“{host}” has no {version} address. Change that in the settings.");
+        }
+        format!("Couldn’t find “{host}”. Check the spelling and your connection.")
     }
 
     /// Find the routers on the way to the first host, and ping them as well.
@@ -981,11 +1039,21 @@ impl Worker {
         };
         routers.retain(|router| hosts.iter().all(|(host, _)| host.address != router.address));
         // Ping them at the same moments as the hosts, to compare them.
-        let interval = Config::default().interval;
-        let rounds = start.elapsed().as_secs_f64() / interval.as_secs_f64();
-        if routers.is_empty() || !self.wait_until(start + interval.mul_f64(rounds.ceil())) {
+        let interval = self.config.interval;
+        let rounds = (start.elapsed().as_secs_f64() / interval.as_secs_f64()).ceil();
+        // And end with them.
+        let left = |count: u64| count.saturating_sub(rounds as u64);
+        let config = Config {
+            count: self.config.count.map(left),
+            ..self.config.clone()
+        };
+        if routers.is_empty()
+            || config.count == Some(0)
+            || !self.wait_until(start + interval.mul_f64(rounds))
+        {
             return;
         }
+        self.pinging_routers.store(true, Ordering::Relaxed);
         self.send(Message::Routers(routers.clone()));
         let address = |router: Target| {
             let address = (router.address, 0).into();
@@ -993,7 +1061,7 @@ impl Worker {
         };
         let routers: Vec<_> = routers.into_iter().map(address).collect();
         // One that cannot be pinged just has no results.
-        self.ping(&routers);
+        self.ping(&routers, &config);
     }
 
     /// Returns false if the session was stopped before.
@@ -1010,26 +1078,27 @@ impl Worker {
         }
     }
 
-    /// Ping until stopped. Returns the errors of those that failed.
-    fn ping(&self, targets: &[(Target, SocketAddr)]) -> Vec<io::Error> {
-        let config = Config::default();
+    /// Ping until stopped, or often enough. Returns the errors of those that
+    /// failed.
+    fn ping(&self, targets: &[(Target, SocketAddr)], config: &Config) -> Vec<io::Error> {
         let (names, addresses): (Vec<_>, Vec<_>) = targets.iter().cloned().unzip();
         let first = lock(&self.archive).add_targets(&names);
         let mut recorders = Vec::new();
         for (i, target) in names.iter().enumerate() {
-            let (recorder, start) = Recorder::start(target, &config);
+            let (recorder, start) = Recorder::start(target, config);
             lock(&self.archive).add(first + i, vec![start]);
             recorders.push((Some(recorder), Stats::default()));
         }
         let mut errors = Vec::new();
-        lagtective_core::run_many(&addresses, &config, &self.stop, |i, step| {
+        lagtective_core::run_many(&addresses, config, &self.stop, |i, step| {
             let track = first + i;
             let (recorder, stats) = &mut recorders[i];
             let event = match step {
                 Step::Event(event) => event,
                 Step::Ended(result) => {
                     let reason = match &result {
-                        Ok(_) => "stopped".to_owned(),
+                        Ok(_) if self.stop.load(Ordering::Relaxed) => "stopped".to_owned(),
+                        Ok(_) => "count reached".to_owned(),
                         Err(e) => format!("error: {e}"),
                     };
                     if let Some(recorder) = recorder.take() {
@@ -1132,6 +1201,7 @@ pub fn format_ms(ms: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::IpVersion;
     use lagtective_core::Outcome;
 
     #[test]
@@ -1177,7 +1247,7 @@ mod tests {
     #[test]
     fn a_late_reply_replaces_the_loss() {
         let (tx, rx) = channel();
-        let mut session = Session::idle("example.com".into(), Instant::now(), ZonedDateTime::now());
+        let mut session = idle();
         session.messages = Some(rx);
         let mut stats = Stats::default();
         let mut done = |seq, result: std::io::Result<lagtective_core::Outcome>| {
@@ -1212,6 +1282,15 @@ mod tests {
         );
     }
 
+    fn idle() -> Session {
+        let (now, config) = (ZonedDateTime::now(), Config::default());
+        Session::idle("example.com".into(), config, Instant::now(), now)
+    }
+
+    fn start(settings: &Settings) -> Session {
+        Session::start("127.0.0.1".into(), settings, &egui::Context::default())
+    }
+
     /// Where the tests put a log. Each has its own.
     fn temp(name: &str) -> PathBuf {
         let name = format!("lagtective-gui-{}-{name}.csv", std::process::id());
@@ -1221,7 +1300,7 @@ mod tests {
     #[test]
     fn a_saved_log_can_be_opened() {
         let path = temp("saved");
-        let mut session = Session::start("127.0.0.1".into(), &egui::Context::default());
+        let mut session = start(&Settings::default());
         let deadline = Instant::now() + Duration::from_secs(10);
         while session.samples.len() < 2 && Instant::now() < deadline {
             session.update();
@@ -1313,6 +1392,89 @@ mod tests {
     }
 
     #[test]
+    fn what_is_recent_depends_on_the_interval() {
+        let config = Config {
+            interval: Duration::from_secs(20),
+            timeout: Duration::from_secs(3),
+            ..Config::default()
+        };
+        let ok = Some(1.0);
+        let recorded = |results: &[Option<f32>]| {
+            Session::recorded_with(config.clone(), "example.com", results).recent_outage()
+        };
+        assert_eq!(recorded(&[ok, ok, None, None]), Some((40.0, 60.0)));
+        assert_eq!(recorded(&[ok, None, None, ok, ok]), Some((20.0, 60.0)));
+        assert_eq!(recorded(&[None, None, ok, ok, ok, ok, ok]), None);
+    }
+
+    /// Let it go on until it is over, however long that takes.
+    fn finish(session: &mut Session) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while session.is_active() && Instant::now() < deadline {
+            session.update();
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn settings_are_used_and_it_stops_by_itself() {
+        let settings = Settings {
+            interval: Duration::from_millis(20),
+            size: 1000,
+            count: Some(5),
+            ..Settings::default()
+        };
+        let mut session = start(&settings);
+        finish(&mut session);
+        assert!(session.phase == Phase::Stopped);
+        assert_eq!((session.samples.len(), session.finished()), (5, Some(5)));
+        assert_eq!(session.interval, settings.interval);
+        let archive = lock(&session.archive);
+        let Some((_, Entry::Start(start))) = archive.entries.first() else {
+            panic!()
+        };
+        assert!(start.settings.contains("interval_ms=20;"), "{start:?}");
+        assert!(start.settings.contains("size=1000;"), "{start:?}");
+        let stop = archive.entries.last();
+        assert!(matches!(stop, Some((0, Entry::Stop { .. }))), "{stop:?}");
+    }
+
+    #[test]
+    #[ignore = "needs an internet connection"]
+    fn routers_stop_together_with_the_hosts() {
+        let settings = Settings {
+            count: Some(10),
+            ..Settings::default()
+        };
+        let host = "1.1.1.1".to_owned();
+        let mut session = Session::start(host, &settings, &egui::Context::default());
+        finish(&mut session);
+        assert!(session.phase == Phase::Stopped);
+        assert_eq!(session.samples.len(), 10);
+        assert!(session.tracks.len() > 1);
+        let last = session.samples[9].sent;
+        for track in &session.tracks {
+            let sent = track.samples.last().map(|s| s.sent);
+            assert!(sent.is_some_and(|sent| (sent - last).abs() < 0.2));
+            assert!(track.samples.len() <= 10);
+        }
+    }
+
+    #[test]
+    fn a_host_without_the_wanted_ip_version_is_explained() {
+        let settings = Settings {
+            ip: IpVersion::V6,
+            ..Settings::default()
+        };
+        let mut session = start(&settings);
+        finish(&mut session);
+        let Phase::Failed(reason) = &session.phase else {
+            panic!()
+        };
+        assert!(reason.contains("has no IPv6 address"), "{reason}");
+    }
+
+    #[test]
     fn saving_where_it_is_not_possible_is_reported() {
         let session = Session::recorded("example.com", &[Some(1.0)]);
         lock(&session.archive).save(std::env::temp_dir());
@@ -1323,7 +1485,7 @@ mod tests {
     #[test]
     fn sleep_shows_as_a_gap() {
         let (tx, rx) = channel();
-        let mut session = Session::idle("example.com".into(), Instant::now(), ZonedDateTime::now());
+        let mut session = idle();
         session.messages = Some(rx);
         let (at, time) = (session.epoch, SystemTime::now());
         let second = Duration::from_secs(1);
@@ -1346,7 +1508,7 @@ mod tests {
 
     #[test]
     fn pings_loopback_and_stops() {
-        let mut session = Session::start("127.0.0.1".into(), &egui::Context::default());
+        let mut session = start(&Settings::default());
         let deadline = Instant::now() + Duration::from_secs(10);
         while session.samples.is_empty() && Instant::now() < deadline {
             session.update();

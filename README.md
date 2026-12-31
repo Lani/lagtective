@@ -63,8 +63,10 @@ as in `lagtective example.com`, or give the file of a log to open it.
   for a place that keeps coming back.
 - Click the name of a row to see that host or router in the graph and the log.
 - Type several hosts with spaces between them to compare them, such as
-  `1.1.1.1 8.8.8.8`. That also tells an outage of one host from one of your
-  connection.
+  `1.1.1.1 8.8.8.8`, the first suggestion on the start screen. That also tells an
+  outage of one host from one of your connection.
+- The hosts you used last are suggested too. The cross that appears when you point
+  at one removes it, and so does the Delete key.
 - The graph and the log are linked: point at one and the other follows.
 - Drag the graph to look back, scroll to zoom.
 - Losses are red bands with a cross. Otherwise colour shows latency, from teal
@@ -76,9 +78,28 @@ as in `lagtective example.com`, or give the file of a log to open it.
   log that is shown as text.
 - Scrolled back in the log, the arrow button returns to the newest ping.
 - The folder button, Ctrl+O or dropping a file on the window shows a saved log.
+- The gear or Ctrl+comma opens the settings. In a narrow window the gear is only
+  on the start screen.
 - Enter starts, Esc goes back to live and then stops, Ctrl+L goes to the host
   field.
 - The theme follows the system unless you pick one, and so does reduced motion.
+
+### Settings
+
+They are remembered, and apply the next time you start. Pings that are under way
+go on as they are.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| Interval | Seconds between two pings | 1 |
+| Timeout | Seconds a reply may take. After that it is late, or lost | 1 |
+| Packet size | Bytes of data in each ping | 56 |
+| Hop limit (TTL) | How many routers a ping may pass | 64 |
+| Stop after | How many pings to send, or empty to go on until you stop | empty |
+| IP version | IPv4, IPv6, or any | any |
+| Look for routers | Also ping the nearest routers, which shows where lag comes from | on |
+
+About, in the settings, has the version, the licenses and links.
 
 ## Command line
 
