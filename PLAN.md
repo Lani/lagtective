@@ -68,7 +68,7 @@ private ones have a monthly allowance, and only members can download releases.
 
 ## Step 2: Website (M)
 
-The first version is up, for what 0.2.0 can do. How to work on it is in
+The first version is up, for what 0.3.0 can do. How to work on it is in
 [DEVELOPMENT.md](DEVELOPMENT.md#website).
 
 On GitHub Pages, which is
