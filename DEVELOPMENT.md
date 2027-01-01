@@ -28,6 +28,14 @@ Use `--release`: a debug build is noticeably less smooth.
 The Rust version is pinned in `rust-toolchain.toml`, which both rustup and
 [proto](https://moonrepo.dev/proto) read.
 
+Set `LAGTECTIVE_DATA` to a folder to try something without touching your own
+settings and recordings.
+
+Game mode is another process of the same program, see
+[How it fits together](PRD.md#how-it-fits-together). Without a tray it can be tried
+with `lagtective --tray`, which says `ready` or what is missing, and then waits for
+a line on its standard input.
+
 ### Linux (including WSL)
 
 ```bash

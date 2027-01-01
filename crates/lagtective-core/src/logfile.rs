@@ -182,6 +182,10 @@ fn to_fields(entry: &Entry, target: &Target) -> [String; 9] {
             *detail = format!("seconds={seconds:.3}; the computer slept or the clock was set");
             (*time, "clock_change")
         }
+        Entry::Mark { time } => {
+            *detail = "the user felt lag".to_owned();
+            (*time, "mark")
+        }
         Entry::Stop { time, summary } => {
             detail.clone_from(summary);
             (*time, "stop")
@@ -238,28 +242,36 @@ fn to_fields(entry: &Entry, target: &Target) -> [String; 9] {
 /// Read a log file. Lines that make no sense, such as one cut off by a power
 /// cut, are counted and left out.
 pub fn read_log(path: &Path) -> io::Result<Log> {
-    read(BufReader::new(File::open(path)?))
+    let mut log = Log::default();
+    log.unreadable = read_entries(path, |target, entry| log.add(&target, entry))?;
+    Ok(log)
 }
 
-fn read(input: impl Read) -> io::Result<Log> {
+/// Hand each entry of a log file to `add`, with what it is about. Returns how
+/// many lines make no sense.
+pub fn read_entries(path: &Path, add: impl FnMut(Target, Entry)) -> io::Result<usize> {
+    read(BufReader::new(File::open(path)?), add)
+}
+
+fn read(input: impl Read, mut add: impl FnMut(Target, Entry)) -> io::Result<usize> {
     let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(input);
     match reader.byte_headers() {
         Ok(header) if header.iter().eq(COLUMNS.map(str::as_bytes)) => {}
         Err(e) if e.is_io_error() => return Err(e.into()),
         _ => return Err(not_a_log()),
     }
-    let mut log = Log::default();
+    let mut unreadable = 0;
     for line in reader.records() {
         match line {
             Ok(line) => match from_fields(&line) {
-                Some((entry, target)) => log.add(&target, entry),
-                None => log.unreadable += 1,
+                Some((entry, target)) => add(target, entry),
+                None => unreadable += 1,
             },
             Err(e) if e.is_io_error() => return Err(e.into()),
-            Err(_) => log.unreadable += 1,
+            Err(_) => unreadable += 1,
         }
     }
-    Ok(log)
+    Ok(unreadable)
 }
 
 fn not_a_log() -> io::Error {
@@ -303,6 +315,7 @@ fn from_fields(line: &StringRecord) -> Option<(Entry, Target)> {
             let seconds = setting(detail, "seconds")?.parse().ok()?;
             return Some((Entry::ClockChange { time, seconds }, target));
         }
+        "mark" => return Some((Entry::Mark { time }, target)),
         "stop" => {
             let summary = detail.to_owned();
             return Some((Entry::Stop { time, summary }, target));
@@ -413,6 +426,7 @@ mod tests {
         entries.push(Entry::Skipped { time, probes: 57 });
         let seconds = -3600.5;
         entries.push(Entry::ClockChange { time, seconds });
+        entries.push(Entry::Mark { time });
         entries.extend(recorder.finish(&Stats::default(), "stopped"));
         entries
     }
@@ -433,6 +447,7 @@ mod tests {
         assert_eq!(read, results());
         assert_eq!(run.probes[0].time.as_millisecond(), 1_782_671_400_123);
         assert_eq!((run.skipped, run.clock_changes), (57, 1));
+        assert_eq!(log.marks, [run.probes[0].time]);
         assert!(run.ended.is_some());
     }
 

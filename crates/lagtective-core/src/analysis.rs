@@ -14,6 +14,8 @@ pub use compare::{Comparison, Group, SharedOutage};
 #[derive(Debug, Default)]
 pub struct Log {
     pub runs: Vec<Run>,
+    /// When the user felt lag.
+    pub marks: Vec<Timestamp>,
     /// Lines that could not be read.
     pub unreadable: usize,
 }
@@ -53,6 +55,10 @@ impl Log {
                 self.runs.push(Run::new(start));
                 return;
             }
+            Entry::Mark { time } => {
+                self.marks.push(time);
+                return;
+            }
             entry => entry,
         };
         let known = self.runs.iter().rposition(|r| r.start.target == *target);
@@ -74,7 +80,7 @@ impl Log {
             Entry::Skipped { probes, .. } => run.skipped += probes,
             Entry::ClockChange { .. } => run.clock_changes += 1,
             Entry::Stop { time, .. } => run.ended = Some(time),
-            Entry::Start(_) => {}
+            Entry::Start(_) | Entry::Mark { .. } => {}
         }
     }
 }

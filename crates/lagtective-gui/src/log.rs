@@ -39,6 +39,10 @@ pub struct Log {
     glide: Option<Spring>,
     /// The way back was just clicked.
     to_newest: bool,
+    /// How many marks there were.
+    marks: Option<usize>,
+    /// The mark that is pointed at, and whether it was clicked.
+    pub over_mark: Option<(usize, bool)>,
 }
 
 struct Follow {
@@ -63,17 +67,19 @@ impl Default for Log {
             top_shown: Spring::new(0.0),
             glide: None,
             to_newest: false,
+            marks: None,
+            over_mark: None,
         }
     }
 }
 
 impl Log {
-    /// For the pings of another target, but with the same file.
     /// Whether the way back to the newest ping was clicked. Reported once.
     pub fn went_to_newest(&mut self) -> bool {
         std::mem::take(&mut self.to_newest)
     }
 
+    /// For the pings of another target, but with the same file.
     pub fn restart(&mut self) {
         self.offset = 0.0;
         self.follow = None;
@@ -81,7 +87,7 @@ impl Log {
         self.shift.jump(0.0);
     }
 
-    /// `highlight` is the sample pointed at in the graph. Returns the one
+    /// `highlight` is the sample pointed at in the graph, or the mark. Returns the one
     /// pointed at here.
     #[expect(clippy::too_many_arguments)]
     pub fn show(
@@ -91,6 +97,7 @@ impl Log {
         session: &Session,
         arrived: usize,
         highlight: Option<usize>,
+        highlight_mark: Option<usize>,
         palette: &Palette,
         motion: &Motion,
     ) -> Option<usize> {
@@ -114,9 +121,27 @@ impl Log {
             pos2(rect.left(), rect.top() + HEADER),
             pos2(rect.right(), rect.bottom() - 10.0),
         );
-        let count = session.samples.len();
+        // The marks are among the pings, in the order of time. These are their
+        // places, from the oldest row on.
+        let marks: Vec<usize> = (session.marks.iter().enumerate())
+            .map(|(i, mark)| i + session.samples.partition_point(|s| s.sent <= mark.at))
+            .collect();
+        let known = self.marks.replace(marks.len()).unwrap_or(marks.len());
+        let arrived = arrived + marks.len().saturating_sub(known);
+        let samples = session.samples.len();
+        let count = samples + marks.len();
         let max_offset = (count as f32 * ROW - list.height()).max(0.0);
-        let row_of = |sample: usize| (count - 1 - sample) as f32 * ROW;
+        let row_of = |sample: usize| {
+            let sent = session.samples[sample].sent;
+            let before = session.marks.partition_point(|mark| mark.at < sent);
+            count - 1 - (sample + before)
+        };
+        let row_of_mark = |mark: usize| count - 1 - marks[mark];
+        // Which row the graph is about.
+        let highlight = highlight_mark
+            .filter(|mark| *mark < marks.len())
+            .map(row_of_mark)
+            .or(highlight.filter(|i| *i < samples).map(row_of));
 
         // New rows push the list down, unless the user is reading further on.
         let mut forced = None;
@@ -144,7 +169,7 @@ impl Log {
         }
         if using_list {
             self.follow = None;
-        } else if let Some(sample) = highlight.filter(|i| *i < count) {
+        } else if let Some(row) = highlight {
             let offset = f64::from(self.offset);
             let home = if self.glide.take().is_some() {
                 0.0
@@ -155,7 +180,7 @@ impl Log {
                 offset: Spring::new(offset),
                 home,
             });
-            let middle = row_of(sample) - (list.height() - ROW) / 2.0;
+            let middle = row as f32 * ROW - (list.height() - ROW) / 2.0;
             follow.offset.target = f64::from(middle.clamp(0.0, max_offset));
         } else if let Some(follow) = &mut self.follow {
             follow.offset.target = f64::from(follow.home.min(max_offset));
@@ -195,6 +220,8 @@ impl Log {
             .max()
             .map_or(1.0, |d| d.as_secs_f32() * 1000.0);
         let mut hovered = None;
+        self.over_mark = None;
+        let over_mark = &mut self.over_mark;
         let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list));
         let mut area = ScrollArea::vertical().id_salt("log").auto_shrink(false);
         if let Some(offset) = forced {
@@ -206,18 +233,38 @@ impl Log {
             let first = (viewport.top() / ROW) as usize;
             let last = ((viewport.bottom() / ROW).ceil() as usize + 3).min(count);
             for row in first..last {
-                let index = count - 1 - row;
+                let place = count - 1 - row;
+                let (index, is_mark) = match marks.binary_search(&place) {
+                    Ok(mark) => (mark, true),
+                    Err(before) => (place - before, false),
+                };
                 let y = origin + (row as f32 - shift) * ROW;
                 let row_rect =
                     Rect::from_min_size(pos2(list.left() + 8.0, y), vec2(list.width() - 16.0, ROW));
-                let response = ui.interact(row_rect, ui.scope_id().with(index), Sense::hover());
+                let response = {
+                    let id = ui.scope_id().with((is_mark, index));
+                    let sense = if is_mark {
+                        Sense::CLICK
+                    } else {
+                        Sense::hover()
+                    };
+                    ui.interact(row_rect, id, sense)
+                };
                 let pointed = response.hovered() && !on_button;
-                if pointed {
+                if pointed && is_mark {
+                    *over_mark = Some((index, response.clicked()));
+                } else if pointed {
                     hovered = Some(index);
                 }
-                let lit = pointed || highlight == Some(index);
+                let lit = pointed || highlight == Some(row);
                 // Rows appear from below the header rather than popping up.
                 let opacity = smoothstep(list.top() - ROW * 0.8, list.top(), y);
+                if is_mark {
+                    draw_mark_row(
+                        ui, &response, session, index, row_rect, lit, opacity, palette,
+                    );
+                    continue;
+                }
                 draw_row(
                     ui, &response, session, index, row_rect, lit, opacity, slowest, palette,
                 );
@@ -438,4 +485,34 @@ fn draw_row(
             draw_mark(&painter, center, 3.5, lost, Stroke::new(2.0, color));
         }
     }
+}
+
+/// A moment that was marked as lag.
+#[expect(clippy::too_many_arguments)]
+fn draw_mark_row(
+    ui: &Ui,
+    response: &egui::Response,
+    session: &Session,
+    index: usize,
+    rect: Rect,
+    lit: bool,
+    opacity: f32,
+    palette: &Palette,
+) {
+    let time = session.time_of_mark(&session.marks[index]);
+    let label = format!("{time}, lag marked");
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(opacity);
+    if lit {
+        painter.rect_filled(rect, 10.0, palette.tonal);
+    }
+    let middle = rect.center().y;
+    let left = pos2(rect.left() + 12.0, middle);
+    let font = theme::text(13.0);
+    painter.text(left, Align2::LEFT_CENTER, time, font, palette.muted);
+    let right = pos2(rect.right() - 12.0, middle);
+    let font = theme::strong(13.0);
+    let text = painter.text(right, Align2::RIGHT_CENTER, "Lag marked", font, palette.ink);
+    icons::flag(&painter, pos2(text.left() - 13.0, middle), palette.ink);
 }

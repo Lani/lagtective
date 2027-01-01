@@ -47,6 +47,24 @@ impl Stats {
         self.late += 1;
     }
 
+    /// Add the totals of earlier pings.
+    pub fn after(mut self, earlier: &Self) -> Self {
+        self.min = match (self.answered(), earlier.answered()) {
+            (_, 0) => self.min,
+            (0, _) => earlier.min,
+            _ => self.min.min(earlier.min),
+        };
+        self.max = self.max.max(earlier.max);
+        self.sum += earlier.sum;
+        self.sum_sq += earlier.sum_sq;
+        self.sent += earlier.sent;
+        self.received += earlier.received;
+        self.late += earlier.late;
+        self.rejected += earlier.rejected;
+        self.not_sent += earlier.not_sent;
+        self
+    }
+
     fn add_time(&mut self, rtt: Duration) {
         let s = rtt.as_secs_f64();
         self.min = if self.answered() == 0 {
@@ -112,6 +130,23 @@ mod tests {
             ttl: None,
             bytes: 0,
         })
+    }
+
+    #[test]
+    fn totals_can_be_continued() {
+        // Fractions that add up exactly.
+        let (mut all, mut first, mut second) = Default::default();
+        for (i, result) in [reply(500), Ok(Outcome::TimedOut), reply(1000), reply(250)]
+            .iter()
+            .enumerate()
+        {
+            Stats::record(&mut all, result);
+            Stats::record(if i < 2 { &mut first } else { &mut second }, result);
+        }
+        let text = |stats: &Stats| format!("{stats:?}");
+        assert_eq!(text(&second.clone().after(&first)), text(&all));
+        assert_eq!(text(&Stats::default().after(&all)), text(&all));
+        assert_eq!(text(&all.clone().after(&Stats::default())), text(&all));
     }
 
     #[test]

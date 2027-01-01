@@ -88,8 +88,9 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
 - No cards around things that already stand apart. No decorative gradients; the
   shading below the graph line is data.
 - The gear for the settings sits left of the theme switch, and the folder that
-  opens a log left of that. Below 500 wide they are only on the start screen;
-  Ctrl+comma, Ctrl+O and dropping a file work everywhere.
+  opens a log left of that. Once the pings have stopped, a house left of those goes
+  back to the start screen. Below 560 wide they are only on the start screen;
+  Ctrl+comma, Ctrl+O, Esc and dropping a file work everywhere.
 - The smallest window is 420 × 660. Below 860 wide the log moves under the
   graph, and when the area next to it is below 640 the totals move under the
   large number.
@@ -129,14 +130,34 @@ out in [src/stretches.rs](src/stretches.rs).
   text under it, the rows and the log are all about that moment.
 - Clicking pins it, which puts a dot on top of the line and holds the view.
   Clicking there again, Esc or "Back to live" lets go. Esc only stops the pings
-  if there is nothing else to leave.
-- The buttons beside the span go to the previous and next spike or loss, and back
+  if there is nothing else to leave, and then goes back to the start screen if
+  everything is in a file.
+- The buttons beside the span go to the previous and next spike, loss or mark, and back
   to live. The last is only there while away, at the far left, so that nothing
   moves when it appears. Left and Right go one ping, with Shift one spike.
 - The text says where a delay or loss came from. With nothing pointed at, it says
   what stands out in view. The room for it does not change, or the graph would
   jump while pointing.
 - The large number does not roll while looking back, as that is not news.
+
+## Marks
+
+- A mark is a flag: in the graph at the top of a thin pole, in the log as a row of
+  its own between the pings. Flags are `muted`, and `ink` while they are looked at.
+  They are the user's, not the network's, so they have no colour.
+- "Mark lag" and "Game mode" are at the left above the graph, only while pinging.
+  Below 580 wide they are icons.
+- Pointing at a mark or pinning it puts its answer under the large number: "Lag
+  marked 21:14:03 · +85 ms before hop 1, 4 s earlier". A new one shows its answer
+  for 10 seconds.
+
+## Recordings
+
+On the start screen below the suggestions, as wide as the host field, which moves
+up for them. Without any there is nothing, not even the title. Rows are 46 high
+with radius 14: day, time and length in `strong` 14, the hosts below in 12.5
+`muted`, and marks and outages at the right. The bookmark keeps one, and is filled
+if it is kept. Its tooltip has the day on which it is removed otherwise.
 
 ## Motion
 
@@ -166,7 +187,8 @@ The sources are in [assets/icon](assets/icon):
 
 - `lagtective.svg` for 32 pixels and up, `lagtective-small.svg` for 16 and 24,
   where the calm part of the line is simplified.
-- `lagtective-mono.svg`, one colour, for the tray. Not used yet.
+- `lagtective-mono.svg`, one colour. Not used yet: the tray shows the icon in
+  colour, as it has to be seen on light and dark taskbars.
 
 The PNGs for the window, the `.ico` for Windows and the icons in
 `packaging/linux/icons` are rendered from these. After a change, render all of
@@ -252,6 +274,8 @@ put a dialog on top of another: go to a page and back.
   right. Text is `text` 13–14.
 - **Rows of settings** are 52 high: the name in `strong` 14, a few words about it
   in `text` 12.5 `muted`, and the control at the right, 36 high.
+- **Shortcuts** are a `TextButton` with the keys. Clicking it waits for new ones, and
+  the words on the left say so. Esc ends only that.
 - **Problems** take the place of those few words, in `lost`, so nothing moves. The
   border of the field gets the same colour. They show when the user leaves the
   field or tries to save, not while the first digits are typed.

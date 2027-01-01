@@ -161,6 +161,96 @@ pub fn cross(painter: &Painter, c: Pos2, color: Color32) {
     path(painter, &[c + vec2(-R, R), c + vec2(R, -R)], stroke);
 }
 
+/// A moment of lag: a flag. `c` is the middle of it.
+pub fn flag(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(WIDTH, color);
+    line(
+        painter,
+        c,
+        &[(-4.0, -6.5, 0.0), (-4.0, 6.5, 0.0)],
+        1.0,
+        stroke,
+    );
+    let cloth = [
+        (-4.0, -6.0, 0.0),
+        (5.5, -6.0, 1.0),
+        (3.0, -2.5, 0.5),
+        (5.5, 1.0, 1.0),
+        (-4.0, 1.0, 0.0),
+    ];
+    line(painter, c, &cloth, 1.0, stroke);
+}
+
+/// Game mode: a gamepad.
+pub fn gamepad(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(WIDTH, color);
+    let outline = [
+        (-4.5, -4.5, 3.0),
+        (4.5, -4.5, 3.0),
+        (8.25, 5.5, 2.5),
+        (4.75, 5.5, 1.5),
+        (2.75, 2.5, 1.0),
+        (-2.75, 2.5, 1.0),
+        (-4.75, 5.5, 1.5),
+        (-8.25, 5.5, 2.5),
+    ];
+    let points = rounded(c, &outline, true);
+    painter.add(Shape::closed_line(points, stroke));
+    path(
+        painter,
+        &[c + vec2(-4.5, -1.0), c + vec2(-1.5, -1.0)],
+        stroke,
+    );
+    path(
+        painter,
+        &[c + vec2(-3.0, -2.5), c + vec2(-3.0, 0.5)],
+        stroke,
+    );
+    painter.circle_filled(c + vec2(3.0, -1.0), 1.1, color);
+}
+
+/// Keep this one: a bookmark, filled as far as `kept`.
+pub fn keep(painter: &Painter, c: Pos2, color: Color32, kept: f32) {
+    let outline = [
+        (-4.5, -6.5, CORNER),
+        (4.5, -6.5, CORNER),
+        (4.5, 6.5, 1.0),
+        (0.0, 3.0, 1.0),
+        (-4.5, 6.5, 1.0),
+    ];
+    // Not one shape, as only convex ones can be filled.
+    for side in [-1.0, 1.0] {
+        let half = [
+            c + vec2(0.0, -6.5),
+            c + vec2(3.5 * side, -6.5),
+            c + vec2(4.5 * side, -5.5),
+            c + vec2(4.5 * side, 6.0),
+            c + vec2(0.0, 2.75),
+        ];
+        painter.add(Shape::convex_polygon(
+            half.to_vec(),
+            color.gamma_multiply(kept),
+            Stroke::NONE,
+        ));
+    }
+    let points = rounded(c, &outline, true);
+    painter.add(Shape::closed_line(points, Stroke::new(WIDTH, color)));
+}
+
+/// Back to the start screen: a house.
+pub fn home(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(WIDTH, color);
+    let roof = [(-7.5, 0.0, 0.0), (0.0, -6.75, 1.0), (7.5, 0.0, 0.0)];
+    line(painter, c, &roof, 1.0, stroke);
+    let walls = [
+        (-5.0, -2.0, 0.0),
+        (-5.0, 6.5, CORNER),
+        (5.0, 6.5, CORNER),
+        (5.0, -2.0, 0.0),
+    ];
+    line(painter, c, &walls, 1.0, stroke);
+}
+
 /// Two sheets, which turn into a tick once copied.
 pub fn copy(painter: &Painter, c: Pos2, color: Color32, done: f32) {
     let sheets = (1.0 - done * 2.0).clamp(0.0, 1.0);

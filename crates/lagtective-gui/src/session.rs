@@ -18,9 +18,11 @@ use lagtective_core::{
     Config, Entry, Event, Family, Log, LogFile, ProbeResult, Recorder, Run, Stats, Step, Target,
     find_path, format_span, is_gap,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::settings::Settings;
 use crate::stretches::{self, Insight};
+use crate::{recordings, sound};
 
 /// More do not fit below the graph.
 const MAX_TRACKS: usize = 8;
@@ -43,6 +45,38 @@ pub struct Sample {
     /// slept for example.
     pub after_gap: bool,
     pub insight: Insight,
+}
+
+/// A moment at which the user felt lag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    /// Seconds since the session started, for the graph.
+    pub at: f64,
+    /// What the clock said.
+    time: Timestamp,
+}
+
+/// All that another process needs to go on with the pings. The results are in
+/// the recording.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Handover {
+    pub host: String,
+    pub settings: Settings,
+    pub recording: PathBuf,
+    /// The file that the user saves to, if any.
+    saving_to: Option<PathBuf>,
+    /// How many pings are left, if not all.
+    left: Option<u64>,
+    targets: Known,
+    /// Whether to go on, or only to show what is there.
+    pub live: bool,
+}
+
+/// What is pinged, if that was found out already.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Known {
+    hosts: Vec<Option<IpAddr>>,
+    routers: Vec<(u8, IpAddr)>,
 }
 
 /// Why a probe has no latency.
@@ -108,6 +142,9 @@ pub struct Track {
     pub samples: Vec<Sample>,
     pub stats: Stats,
     pub interval: Duration,
+    /// The number of the last ping, and the totals, before another process
+    /// handed it over.
+    before: (u64, Stats),
     /// When the probes that have no result yet were sent, by number.
     waiting: BTreeMap<u64, (f64, Timestamp)>,
 }
@@ -121,6 +158,7 @@ impl Track {
             samples: Vec::new(),
             stats: Stats::default(),
             interval,
+            before: Default::default(),
             waiting: BTreeMap::new(),
         }
     }
@@ -169,6 +207,11 @@ impl Track {
     /// When the newest probe that has no result yet was sent.
     pub fn in_flight(&self) -> Option<f64> {
         self.waiting.last_key_value().map(|(_, sent)| sent.0)
+    }
+
+    /// Whether a probe sent up to then has no result yet.
+    pub fn is_waiting(&self, until: f64) -> bool {
+        self.waiting.values().any(|(sent, _)| *sent <= until)
     }
 
     /// Consecutive lost probes at the end.
@@ -256,6 +299,8 @@ pub struct Session {
     pub tracks: Vec<Track>,
     shown: usize,
     faults: Vec<Fault>,
+    /// In the order of time.
+    pub marks: Vec<Mark>,
     /// How often the faults were looked for when these were copied.
     searches: u64,
     /// Changes along with what is known about the pings.
@@ -269,6 +314,8 @@ pub struct Session {
     messages: Option<Receiver<Message>>,
     stop: Arc<AtomicBool>,
     archive: Arc<Mutex<Archive>>,
+    settings: Settings,
+    ctx: Option<egui::Context>,
 }
 
 impl Deref for Session {
@@ -295,6 +342,16 @@ struct Archive {
     searches: u64,
     file: Option<LogFile>,
     path: Option<PathBuf>,
+    /// Where to record to, once there is something to record.
+    record_to: Option<PathBuf>,
+    recording: Option<LogFile>,
+    /// The file of the recording. It stays after the end.
+    recorded: Option<PathBuf>,
+    /// There is a ping in it.
+    pinged: bool,
+    marks: Vec<Timestamp>,
+    /// Only write to the files, and keep nothing in memory.
+    forget: bool,
     problem: Option<String>,
     ended: bool,
     /// How many times a result of the first host was written to the file.
@@ -302,6 +359,25 @@ struct Archive {
 }
 
 impl Archive {
+    /// Add to the files of a session that was handed over.
+    fn continued(handover: &Handover) -> Result<Self, String> {
+        let open = |path: &Path| LogFile::append(path).map_err(|e| e.to_string());
+        let file = handover.saving_to.as_deref().map(open).transpose();
+        let (file, problem) = match file {
+            Ok(file) => (file, None),
+            Err(e) => (None, Some(format!("Couldn’t save the log: {e}."))),
+        };
+        Ok(Self {
+            recording: Some(open(&handover.recording)?),
+            recorded: Some(handover.recording.clone()),
+            pinged: true,
+            path: handover.saving_to.clone().filter(|_| file.is_some()),
+            file,
+            problem,
+            ..Self::default()
+        })
+    }
+
     /// Returns the place of the first one.
     fn add_targets(&mut self, targets: &[Target]) -> usize {
         let first = self.targets.len();
@@ -310,18 +386,23 @@ impl Archive {
         first
     }
 
+    /// The first ones, of which the address is known now.
+    fn set_targets<'a>(&mut self, targets: impl Iterator<Item = &'a Target>) {
+        for (i, target) in targets.enumerate() {
+            match self.targets.get_mut(i) {
+                Some(known) => known.clone_from(target),
+                None => _ = self.add_targets(std::slice::from_ref(target)),
+            }
+        }
+    }
+
     fn add(&mut self, track: usize, entries: Vec<Entry>) {
         if entries.is_empty() {
             return;
         }
-        let target = &self.targets[track];
-        if let Some(file) = &self.file {
-            file.write(target, &entries);
-            // Once per moment, not once for each target.
-            self.written += u64::from(track == 0);
-            if let Some(problem) = file.problem() {
-                self.fail(problem);
-            }
+        self.write(track, &entries);
+        if self.forget {
+            return;
         }
         let mut changed = false;
         for entry in entries {
@@ -340,15 +421,105 @@ impl Archive {
         }
     }
 
-    /// Write what there is, and from now on also what is added.
-    fn save(&mut self, path: PathBuf) {
-        let file = match LogFile::create(&path) {
-            Ok(file) => file,
-            Err(e) => return self.fail(e.to_string()),
-        };
+    fn write(&mut self, track: usize, entries: &[Entry]) {
+        if let Some(path) = self.record_to.take() {
+            self.record(path);
+        }
+        let target = &self.targets[track];
+        if let Some(file) = &self.recording {
+            file.write(target, entries);
+            self.pinged |= entries.iter().any(|e| matches!(e, Entry::Probe(_)));
+            if let Some(problem) = file.problem() {
+                self.fail_recording(&problem);
+            }
+        }
+        let target = &self.targets[track];
+        if let Some(file) = &self.file {
+            file.write(target, entries);
+            // Once per moment, not once for each target.
+            self.written += u64::from(track == 0);
+            if let Some(problem) = file.problem() {
+                self.fail(problem);
+            }
+        }
+    }
+
+    /// Returns false if there is nothing to mark, or it was just done.
+    fn mark(&mut self, time: Timestamp) -> bool {
+        // A key can bounce, or be held down.
+        let again = self.marks.last().is_some_and(|last| {
+            time.duration_since(*last).abs() < SignedDuration::from_millis(500)
+        });
+        if again || self.ended || self.targets.is_empty() {
+            return false;
+        }
+        self.marks.push(time);
+        // It is about all of them, but each line in the file has a target.
+        self.write(0, &[Entry::Mark { time }]);
+        if !self.forget {
+            self.entries.push((0, Entry::Mark { time }));
+        }
+        true
+    }
+
+    /// Start a recording with what there is, and go on with it.
+    fn record(&mut self, path: PathBuf) {
+        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        match made.and_then(|()| self.copy_to(&path)) {
+            Ok(file) => {
+                self.pinged = self
+                    .entries
+                    .iter()
+                    .any(|(_, e)| matches!(e, Entry::Probe(_)));
+                self.recording = Some(file);
+                self.recorded = Some(path);
+            }
+            Err(e) => self.fail_recording(&e.to_string()),
+        }
+    }
+
+    fn fail_recording(&mut self, problem: &str) {
+        self.recording = None;
+        self.recorded = None;
+        self.problem = Some(format!("Couldn’t record: {problem}."));
+    }
+
+    fn copy_to(&self, path: &Path) -> io::Result<LogFile> {
+        let file = LogFile::create(path)?;
         for (track, entry) in &self.entries {
             file.write(&self.targets[*track], std::slice::from_ref(entry));
         }
+        Ok(file)
+    }
+
+    /// Close the files.
+    fn end(&mut self) {
+        self.ended = true;
+        if let Some(file) = self.recording.take() {
+            match file.close() {
+                Err(problem) => self.fail_recording(&problem),
+                // Nobody needs an empty one.
+                Ok(()) if !self.pinged => {
+                    if let Some(path) = self.recorded.take() {
+                        _ = std::fs::remove_file(path);
+                    }
+                }
+                Ok(()) => {}
+            }
+        }
+        if let Some(file) = self.file.take()
+            && let Err(problem) = file.close()
+        {
+            self.fail(problem);
+        }
+    }
+
+    /// Write what there is, and from now on also what is added.
+    fn save(&mut self, path: PathBuf) {
+        let file = match self.copy_to(&path) {
+            Ok(file) => file,
+            Err(e) => return self.fail(e.to_string()),
+        };
         self.written += 1;
         self.path = Some(path);
         self.problem = None;
@@ -362,7 +533,81 @@ impl Archive {
     fn fail(&mut self, problem: String) {
         self.file = None;
         self.path = None;
-        self.problem = Some(problem);
+        self.problem = Some(format!("Couldn’t save the log: {problem}."));
+    }
+}
+
+/// Marks lag in a session, from any thread.
+#[derive(Clone)]
+pub struct Marker {
+    stop: Arc<AtomicBool>,
+    archive: Arc<Mutex<Archive>>,
+    ctx: Option<egui::Context>,
+}
+
+impl Marker {
+    /// The sound tells that it was understood.
+    pub fn mark(&self) {
+        let now = Timestamp::now();
+        // As exact as in the file.
+        let now = Timestamp::from_millisecond(now.as_millisecond()).unwrap_or(now);
+        if !self.stop.load(Ordering::Relaxed) && lock(&self.archive).mark(now) {
+            sound::confirm();
+            if let Some(ctx) = &self.ctx {
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+/// Pings that are only written to files, for when there is no window.
+pub struct Background {
+    pub marker: Marker,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Background {
+    /// Go on with what a window did.
+    pub fn start(handover: &Handover) -> Result<Self, String> {
+        let archive = Archive {
+            forget: true,
+            ..Archive::continued(handover)?
+        };
+        let marker = Marker {
+            stop: Arc::default(),
+            archive: Arc::new(Mutex::new(archive)),
+            ctx: None,
+        };
+        // Nobody listens to the messages.
+        let (tx, _) = channel();
+        let worker = Worker::new(&marker, tx, &handover.settings, handover.left);
+        let (hosts, known) = (handover.host.clone(), handover.targets.clone());
+        let thread = thread::spawn(move || worker.work(&hosts, known));
+        Ok(Self {
+            marker,
+            thread: Some(thread),
+        })
+    }
+
+    /// Whether it has come to an end by itself.
+    pub fn is_over(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(|thread| thread.is_finished())
+    }
+
+    /// How many marks were made here, and why something could not be written.
+    pub fn state(&self) -> (usize, Option<String>) {
+        let archive = lock(&self.marker.archive);
+        (archive.marks.len(), archive.problem.clone())
+    }
+
+    /// Stop, and wait until everything is in the files.
+    pub fn stop(&mut self) {
+        self.marker.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            _ = thread.join();
+        }
     }
 }
 
@@ -371,26 +616,171 @@ fn lock(archive: &Mutex<Archive>) -> MutexGuard<'_, Archive> {
 }
 
 impl Session {
-    /// `host` is what [`parse_hosts`] made of it.
-    pub fn start(host: String, settings: &Settings, ctx: &egui::Context) -> Self {
-        let (tx, rx) = channel();
+    /// `host` is what [`parse_hosts`] made of it. It is recorded in the folder
+    /// `record_in`, if there is one.
+    pub fn start(
+        host: String,
+        settings: &Settings,
+        record_in: Option<&Path>,
+        ctx: &egui::Context,
+    ) -> Self {
         let config = settings.config();
         let mut session = Self::idle(host, config, Instant::now(), ZonedDateTime::now());
-        session.messages = Some(rx);
-        let worker = Worker {
-            stop: session.stop.clone(),
-            tx,
-            archive: session.archive.clone(),
-            config: session.config.clone(),
-            family: settings.family(),
-            routers: settings.routers,
-            answered: AtomicBool::new(false),
-            pinging_routers: AtomicBool::new(false),
-            ctx: ctx.clone(),
-        };
-        let hosts: Vec<_> = session.tracks.iter().map(|t| t.name.clone()).collect();
-        thread::spawn(move || worker.work(&hosts));
+        if let Some(dir) = record_in {
+            let path = recordings::new_path(dir, &session.host, &session.started);
+            lock(&session.archive).record_to = Some(path);
+        }
+        session.run(settings, settings.count, Known::default(), ctx);
         session
+    }
+
+    fn run(&mut self, settings: &Settings, count: Option<u64>, known: Known, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        self.messages = Some(rx);
+        self.ctx = Some(ctx.clone());
+        self.settings = settings.clone();
+        let worker = Worker::new(&self.marker(), tx, settings, count);
+        let host = self.host.clone();
+        thread::spawn(move || worker.work(&host, known));
+    }
+
+    /// Go on with what another process recorded.
+    pub fn resume(handover: &Handover, ctx: &egui::Context) -> Result<Self, String> {
+        if !handover.live {
+            return Self::open(&handover.recording);
+        }
+        let mut entries = Vec::new();
+        let mut log = Log::default();
+        let read = lagtective_core::read_entries(&handover.recording, |target, entry| {
+            log.add(&target, entry.clone());
+            entries.push((target, entry));
+        });
+        read.map_err(|e| e.to_string())?;
+        let config = handover.settings.config();
+        let now = ZonedDateTime::now();
+        let (mut runs, _) = choose_tracks(&log);
+        let starts = runs.iter().flatten().map(|run| run.start.time);
+        let first = starts.min().unwrap_or(now.timestamp());
+        let started = first.to_zoned_datetime(TimeZone::system());
+        let mut session = Self::idle(handover.host.clone(), config, Instant::now(), started);
+
+        // The hosts as they were typed, and then the routers.
+        let mut known = Known::default();
+        let mut targets = Vec::new();
+        for track in &mut session.tracks {
+            let own = |runs: &Vec<&Run>| runs[0].start.target.host == track.name;
+            if let Some(i) = runs.iter().position(own) {
+                *track = read_track(&runs.remove(i), first);
+            }
+            known.hosts.push(track.address);
+            // It gets its address when it is looked up.
+            let nowhere = IpAddr::from([0; 4]);
+            targets.push(Target::new(&track.name, track.address.unwrap_or(nowhere)));
+        }
+        runs.retain(|runs| runs[0].start.target.hop_number().is_some());
+        runs.sort_by_key(|runs| runs[0].start.target.hop_number());
+        for runs in &runs {
+            let target = &runs[0].start.target;
+            let hop = target.hop_number().unwrap_or_default();
+            known.routers.push((hop, target.address));
+            session.tracks.push(read_track(runs, first));
+            targets.push(target.clone());
+        }
+        for track in &mut session.tracks {
+            track.before = (track.samples.len() as u64, track.stats.clone());
+        }
+        stretches::settle(&mut session.tracks, f64::MIN);
+        let count = session.left();
+        if count == Some(0) {
+            return Self::open(&handover.recording);
+        }
+
+        // On Linux the time since the start can be longer than the computer
+        // was awake, so count it as sleep.
+        let last = session.tracks.iter().filter_map(|t| t.samples.last());
+        let last = last.map(|s| s.sent).fold(0.0, f64::max);
+        let passed = now.timestamp().duration_since(first).as_secs_f64();
+        session.slept = passed.max(last);
+
+        let mut archive = Archive::continued(handover)?;
+        archive.marks.clone_from(&log.marks);
+        archive.add_targets(&targets);
+        let place = |target: &Target| targets.iter().position(|t| t == target);
+        let entries = entries.into_iter();
+        // A host can have had another address before.
+        let entries = entries.filter_map(|(target, entry)| Some((place(&target)?, entry)));
+        archive.entries = entries.collect();
+        archive.faults = find_faults(&log);
+        archive.log = log;
+        archive.searches = 1;
+        *lock(&session.archive) = archive;
+        session.run(&handover.settings, count, known, ctx);
+        Ok(session)
+    }
+
+    /// Stop, and tell another process how to go on. `None` if there is no
+    /// recording, which is needed for it.
+    pub fn hand_over(&mut self) -> Option<Handover> {
+        self.update();
+        self.close();
+        let archive = lock(&self.archive);
+        let routers = self
+            .tracks
+            .iter()
+            .filter_map(|t| Some((t.hop?, t.address?)));
+        Some(Handover {
+            host: self.host.clone(),
+            settings: self.settings.clone(),
+            recording: archive.recorded.clone()?,
+            saving_to: archive.path.clone(),
+            left: self.left(),
+            targets: Known {
+                hosts: self.hosts().map(|t| t.address).collect(),
+                routers: routers.collect(),
+            },
+            live: self.left() != Some(0),
+        })
+    }
+
+    /// How many pings are still to be sent, if there is an end.
+    fn left(&self) -> Option<u64> {
+        let stats = &self.tracks[0].stats;
+        let done = stats.sent + stats.not_sent;
+        self.config.count.map(|count| count.saturating_sub(done))
+    }
+
+    /// Record from now on, with what there is already. It may be going on.
+    pub fn record_in(&self, dir: &Path) {
+        let mut archive = lock(&self.archive);
+        if archive.recorded.is_none() && archive.record_to.is_none() && !archive.ended {
+            archive.record(recordings::new_path(dir, &self.host, &self.started));
+        }
+    }
+
+    /// Whether it is in a file, or there is nothing to lose.
+    pub fn is_safe(&self) -> bool {
+        let archive = lock(&self.archive);
+        matches!(self.phase, Phase::Opened(_))
+            || self.samples.is_empty()
+            || archive.recorded.is_some()
+            || archive.path.is_some()
+    }
+
+    /// The file of the recording.
+    pub fn recording(&self) -> Option<PathBuf> {
+        lock(&self.archive).recorded.clone()
+    }
+
+    pub fn marker(&self) -> Marker {
+        Marker {
+            stop: self.stop.clone(),
+            archive: self.archive.clone(),
+            ctx: self.ctx.clone(),
+        }
+    }
+
+    fn hosts(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().filter(|t| t.hop.is_none())
     }
 
     fn idle(host: String, config: Config, epoch: Instant, started: ZonedDateTime) -> Self {
@@ -406,6 +796,7 @@ impl Session {
             tracks,
             shown: 0,
             faults: Vec::new(),
+            marks: Vec::new(),
             searches: 0,
             revision: 0,
             epoch,
@@ -415,6 +806,8 @@ impl Session {
             messages: None,
             stop: Arc::default(),
             archive: Arc::default(),
+            settings: Settings::default(),
+            ctx: None,
         }
     }
 
@@ -449,9 +842,21 @@ impl Session {
         let mut session = Self::idle(host, Config::default(), Instant::now(), started);
         session.tracks = tracks;
         session.faults = faults;
+        session.take_marks(&log.marks);
         session.show_dates = show_dates;
         session.phase = Phase::Opened(summary);
         Ok(session)
+    }
+
+    fn take_marks(&mut self, marks: &[Timestamp]) {
+        let started = self.started.timestamp();
+        let mark = |time: &Timestamp| Mark {
+            at: time.duration_since(started).as_secs_f64(),
+            time: *time,
+        };
+        self.marks = marks.iter().map(mark).collect();
+        self.marks.sort_by_key(|mark| mark.time);
+        self.revision += 1;
     }
 
     /// The places of the tracks from near to far: routers, then hosts.
@@ -575,7 +980,11 @@ impl Session {
     pub fn close(&mut self) {
         self.stop();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while lock(&self.archive).file.is_some() && Instant::now() < deadline {
+        let is_open = || {
+            let archive = lock(&self.archive);
+            archive.file.is_some() || archive.recording.is_some()
+        };
+        while is_open() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -584,7 +993,9 @@ impl Session {
     /// finished probes of the track that is shown.
     pub fn update(&mut self) -> usize {
         let before = self.samples.len();
-        let mut changed = false;
+        // When the first ping was sent whose result is new.
+        let mut changed: Option<f64> = None;
+        let mut change = |sent: f64| changed = Some(changed.map_or(sent, |c| c.min(sent)));
         while let Some(message) = self.messages.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match message {
                 Message::Resolved(addresses) => {
@@ -607,25 +1018,28 @@ impl Session {
                         self.slept = shown - passed;
                     }
                     let sent = (passed + self.slept, time);
-                    self.tracks[track].waiting.insert(seq, sent);
+                    let track = &mut self.tracks[track];
+                    track.waiting.insert(track.before.0 + seq, sent);
                 }
                 Message::Done(track, seq, result, stats) => {
                     let track = &mut self.tracks[track];
+                    let seq = track.before.0 + seq;
                     if let Some(sent) = track.waiting.remove(&seq) {
+                        change(sent.0);
                         track.add(seq, sent, result);
-                        track.stats = stats;
-                        changed = true;
+                        track.stats = stats.after(&track.before.1);
                     }
                 }
                 Message::Late(track, seq, ms, stats) => {
                     let track = &mut self.tracks[track];
+                    let seq = track.before.0 + seq;
                     let found = track.samples.binary_search_by_key(&seq, |s| s.seq);
                     if let Ok(i) = found {
                         track.samples[i].result = Ok(ms);
                         track.samples[i].late = true;
+                        change(track.samples[i].sent);
                     }
-                    track.stats = stats;
-                    changed = true;
+                    track.stats = stats.after(&track.before.1);
                 }
                 Message::Failed(reason) => {
                     self.end();
@@ -634,15 +1048,19 @@ impl Session {
                 Message::Finished => self.stop(),
             }
         }
-        if changed {
-            self.settle();
+        if let Some(first) = changed {
+            self.settle(first);
         }
         // Also after a stop, as the last results are only then final.
-        if let Ok(archive) = self.archive.try_lock()
-            && archive.searches != self.searches
-        {
-            self.faults.clone_from(&archive.faults);
-            self.searches = archive.searches;
+        let archive = self.archive.clone();
+        if let Ok(archive) = archive.try_lock() {
+            if archive.searches != self.searches {
+                self.faults.clone_from(&archive.faults);
+                self.searches = archive.searches;
+            }
+            if archive.marks.len() > self.marks.len() {
+                self.take_marks(&archive.marks);
+            }
         }
         self.samples.len() - before
     }
@@ -687,14 +1105,15 @@ impl Session {
     }
 
     /// Take the newest results into account for what is known about each ping.
-    fn settle(&mut self) {
+    /// The first of those was sent at `changed`.
+    fn settle(&mut self, changed: f64) {
         self.revision += 1;
         let hosts = &self.tracks[0].samples;
         // Until there are enough, each one changes what is usual.
         let few = self.tracks.iter().any(|t| t.samples.len() <= 40);
         // Those whose result is new, and the pings to others at the same time.
         let recent = (self.until_final() + 5 * self.config.interval).as_secs_f64();
-        let recent = hosts.last().map_or(0.0, |s| s.sent - recent);
+        let recent = hosts.last().map_or(0.0, |s| s.sent - recent).min(changed);
         let first = hosts.partition_point(|s| s.sent < recent);
         let half = self.tracks[0].interval.as_secs_f64() / 2.0;
         let from = match hosts.get(first) {
@@ -706,17 +1125,26 @@ impl Session {
 
     /// When a sample was sent, as shown to people.
     pub fn time_of(&self, sample: &Sample) -> String {
+        self.time_text(sample.time)
+    }
+
+    /// The same for a mark.
+    pub fn time_of_mark(&self, mark: &Mark) -> String {
+        self.time_text(mark.time)
+    }
+
+    fn time_text(&self, time: Timestamp) -> String {
         let format = if self.show_dates {
             "%-d %b %H:%M:%S"
         } else {
             "%H:%M:%S"
         };
-        self.zoned(sample).strftime(format).to_string()
+        self.zoned(time).strftime(format).to_string()
     }
 
-    fn zoned(&self, sample: &Sample) -> ZonedDateTime {
+    fn zoned(&self, time: Timestamp) -> ZonedDateTime {
         let zone = self.started.time_zone().clone();
-        sample.time.to_zoned_datetime(zone)
+        time.to_zoned_datetime(zone)
     }
 
     /// All pings of the track that is shown as text, for the clipboard.
@@ -738,8 +1166,19 @@ impl Session {
             );
         }
         text.push('\n');
+        let date = |time| self.zoned(time).strftime("%Y-%m-%d %H:%M:%S %:z");
+        let mut marks = self.marks.iter().peekable();
+        let mut mark_until = |time: Option<Timestamp>| {
+            let mut lines = String::new();
+            while let Some(mark) = marks.next_if(|m| time.is_none_or(|time| m.time < time)) {
+                let answer = stretches::plain(&stretches::answer(self, mark));
+                lines += &format!("{}\tLag marked. {answer}\n", date(mark.time));
+            }
+            lines
+        };
         for sample in &self.samples {
-            let time = self.zoned(sample).strftime("%Y-%m-%d %H:%M:%S %:z");
+            text += &mark_until(Some(sample.time));
+            let time = date(sample.time);
             let result = match &sample.result {
                 Ok(ms) if sample.late => format!("{ms:.3} ms, late"),
                 Ok(ms) => format!("{ms:.3} ms"),
@@ -747,6 +1186,7 @@ impl Session {
             };
             text += &format!("{time}\t{result}\n");
         }
+        text += &mark_until(None);
         text
     }
 
@@ -818,6 +1258,14 @@ impl Session {
         session.shown = 0;
         stretches::settle(&mut session.tracks, f64::MIN);
         session
+    }
+
+    /// As if lag was marked so many seconds after the start.
+    #[cfg(test)]
+    pub fn mark_at(&mut self, at: f64) {
+        let time = self.clock(at).timestamp();
+        assert!(lock(&self.archive).mark(time));
+        self.update();
     }
 
     #[cfg(test)]
@@ -961,33 +1409,74 @@ struct Worker {
     answered: AtomicBool,
     /// The routers were found, and are pinged now.
     pinging_routers: AtomicBool,
-    ctx: egui::Context,
+    ctx: Option<egui::Context>,
 }
 
 impl Worker {
+    fn new(marker: &Marker, tx: Sender<Message>, settings: &Settings, count: Option<u64>) -> Self {
+        Self {
+            stop: marker.stop.clone(),
+            tx,
+            archive: marker.archive.clone(),
+            config: Config {
+                count,
+                ..settings.config()
+            },
+            family: settings.family(),
+            routers: settings.routers,
+            answered: AtomicBool::new(false),
+            pinging_routers: AtomicBool::new(false),
+            ctx: marker.ctx.clone(),
+        }
+    }
+
     fn send(&self, message: Message) {
         // This only fails once the session is gone, and then `stop` is set.
         _ = self.tx.send(message);
-        self.ctx.request_repaint();
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
     }
 
-    fn work(&self, hosts: &[String]) {
+    /// `known` is empty unless this goes on with what was pinged before.
+    fn work(&self, hosts: &str, known: Known) {
+        self.ping_all(hosts, known);
+        lock(&self.archive).end();
+        // If it was stopped or failed, nobody listens any more.
+        self.send(Message::Finished);
+    }
+
+    fn ping_all(&self, hosts: &str, known: Known) {
         let mut targets = Vec::new();
-        for host in hosts {
-            let Ok(address) = lagtective_core::resolve(host, self.family) else {
+        for (i, host) in hosts.split_whitespace().enumerate() {
+            // An address with a network card is more than what is known.
+            let address = known.hosts.get(i).copied().flatten();
+            let address = match address.filter(|_| !host.contains('%')) {
+                Some(address) => Ok((address, 0).into()),
+                None => lagtective_core::resolve(host, self.family),
+            };
+            let Ok(address) = address else {
                 return self.send(Message::Failed(self.why_not_found(host)));
             };
             targets.push((Target::new(host, address.ip()), address));
         }
         let addresses = targets.iter().map(|(target, _)| target.address);
         self.send(Message::Resolved(addresses.collect()));
+        let routers = known.routers.iter();
+        let routers: Vec<_> = routers.map(|(hop, ip)| Target::hop(*hop, *ip)).collect();
+        // In the order of the tracks, which are there already when it goes on.
+        lock(&self.archive).set_targets(targets.iter().map(|t| &t.0).chain(&routers));
 
         let start = Instant::now();
         thread::scope(|scope| {
             if self.routers {
-                scope.spawn(|| self.ping_routers(&targets, start));
+                scope.spawn(|| match routers.is_empty() {
+                    true => self.find_routers(&targets, start),
+                    // Those that are known are pinged from the start.
+                    false => self.ping_routers(routers, targets.len(), &self.config),
+                });
             }
-            let mut errors = self.ping(&targets, &self.config);
+            let mut errors = self.ping(&targets, 0, &self.config);
             // After enough pings the routers stop by themselves, so that their
             // last ones get a result too. Without the hosts they are of no use.
             if !errors.is_empty() || !self.pinging_routers.load(Ordering::Relaxed) {
@@ -998,16 +1487,6 @@ impl Worker {
                 self.send(Message::Failed(format!("Couldn’t start pinging: {e}")));
             }
         });
-        let mut archive = lock(&self.archive);
-        archive.ended = true;
-        if let Some(file) = archive.file.take()
-            && let Err(problem) = file.close()
-        {
-            archive.fail(problem);
-        }
-        drop(archive);
-        // If it was stopped or failed, nobody listens any more.
-        self.send(Message::Finished);
     }
 
     fn why_not_found(&self, host: &str) -> String {
@@ -1023,7 +1502,7 @@ impl Worker {
     }
 
     /// Find the routers on the way to the first host, and ping them as well.
-    fn ping_routers(&self, hosts: &[(Target, SocketAddr)], start: Instant) {
+    fn find_routers(&self, hosts: &[(Target, SocketAddr)], start: Instant) {
         let mut tries = 0;
         let mut routers = loop {
             let routers = find_path(hosts[0].1, &self.stop);
@@ -1053,15 +1532,21 @@ impl Worker {
         {
             return;
         }
-        self.pinging_routers.store(true, Ordering::Relaxed);
         self.send(Message::Routers(routers.clone()));
+        let first = lock(&self.archive).add_targets(&routers);
+        self.ping_routers(routers, first, &config);
+    }
+
+    /// Ping routers along with the hosts. `first` is the place of the first.
+    fn ping_routers(&self, routers: Vec<Target>, first: usize, config: &Config) {
+        self.pinging_routers.store(true, Ordering::Relaxed);
         let address = |router: Target| {
             let address = (router.address, 0).into();
             (router, address)
         };
         let routers: Vec<_> = routers.into_iter().map(address).collect();
         // One that cannot be pinged just has no results.
-        self.ping(&routers, &config);
+        self.ping(&routers, first, config);
     }
 
     /// Returns false if the session was stopped before.
@@ -1078,11 +1563,15 @@ impl Worker {
         }
     }
 
-    /// Ping until stopped, or often enough. Returns the errors of those that
-    /// failed.
-    fn ping(&self, targets: &[(Target, SocketAddr)], config: &Config) -> Vec<io::Error> {
+    /// Ping until stopped, or often enough. `first` is the place of the first
+    /// target. Returns the errors of those that failed.
+    fn ping(
+        &self,
+        targets: &[(Target, SocketAddr)],
+        first: usize,
+        config: &Config,
+    ) -> Vec<io::Error> {
         let (names, addresses): (Vec<_>, Vec<_>) = targets.iter().cloned().unzip();
-        let first = lock(&self.archive).add_targets(&names);
         let mut recorders = Vec::new();
         for (i, target) in names.iter().enumerate() {
             let (recorder, start) = Recorder::start(target, config);
@@ -1288,7 +1777,12 @@ mod tests {
     }
 
     fn start(settings: &Settings) -> Session {
-        Session::start("127.0.0.1".into(), settings, &egui::Context::default())
+        Session::start(
+            "127.0.0.1".into(),
+            settings,
+            None,
+            &egui::Context::default(),
+        )
     }
 
     /// Where the tests put a log. Each has its own.
@@ -1326,6 +1820,101 @@ mod tests {
             panic!()
         };
         assert!(summary.contains("No outages"), "{summary}");
+    }
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn files(dir: &Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, Iterator::count)
+    }
+
+    /// From a window to the tray and back, but in one process.
+    #[test]
+    fn pings_can_be_handed_over() {
+        let dir = temp("handover").with_extension("");
+        let own = temp("handover-own");
+        let ctx = egui::Context::default();
+        let settings = Settings {
+            interval: Duration::from_millis(50),
+            count: Some(60),
+            routers: false,
+            ..Settings::default()
+        };
+        let mut first = Session::start("127.0.0.1".into(), &settings, Some(&dir), &ctx);
+        wait_for("pings", || {
+            first.update();
+            first.samples.len() >= 10
+        });
+        lock(&first.archive).save(own.clone());
+        first.marker().mark();
+        // The key is still down.
+        first.marker().mark();
+        let handover = first.hand_over().unwrap();
+        assert!(!first.is_active() && handover.live);
+        let sent = first.samples.len() as u64;
+        assert_eq!(handover.left, Some(60 - sent));
+
+        let text = ron::to_string(&handover).unwrap();
+        let handover: Handover = ron::from_str(&text).unwrap();
+        let mut background = Background::start(&handover).unwrap();
+        thread::sleep(Duration::from_millis(550));
+        background.marker.mark();
+        assert_eq!(background.state(), (1, None));
+        assert!(!background.is_over());
+        background.stop();
+        background.marker.mark();
+        assert_eq!(background.state().0, 1);
+        // Nothing stays in memory.
+        assert!(lock(&background.marker.archive).entries.is_empty());
+
+        let mut second = Session::resume(&handover, &ctx).unwrap();
+        let there = second.samples.len();
+        assert!(there as u64 > sent + 5, "{there} after {sent}");
+        assert!(second.is_active());
+        wait_for("end", || {
+            second.update();
+            !second.is_active()
+        });
+        second.close();
+        second.update();
+        assert_eq!(second.finished(), Some(60));
+        assert_eq!((second.stats.sent, second.samples.len()), (60, 60));
+        assert_eq!(second.marks.len(), 2);
+        let in_order = |a: &Sample, b: &Sample| a.sent < b.sent && a.seq < b.seq;
+        assert!(second.samples.windows(2).all(|s| in_order(&s[0], &s[1])));
+
+        // Both files have all of it.
+        for path in [&second.recording().unwrap(), &own] {
+            let log = Session::open(path).unwrap();
+            assert_eq!((log.samples.len(), log.marks.len()), (60, 2));
+        }
+        assert_eq!(files(&dir), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(&own).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_recorded_without_pings() {
+        let dir = temp("nothing").with_extension("");
+        let ctx = egui::Context::default();
+        let host = "no such host.invalid".replace(' ', "-");
+        let mut session = Session::start(host, &Settings::default(), Some(&dir), &ctx);
+        wait_for("failure", || {
+            session.update();
+            matches!(session.phase, Phase::Failed(_))
+        });
+        assert_eq!(files(&dir), 0);
+        // And a mark is not made without one either.
+        session.marker().mark();
+        session.update();
+        assert!(session.marks.is_empty());
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1447,7 +2036,7 @@ mod tests {
             ..Settings::default()
         };
         let host = "1.1.1.1".to_owned();
-        let mut session = Session::start(host, &settings, &egui::Context::default());
+        let mut session = Session::start(host, &settings, None, &egui::Context::default());
         finish(&mut session);
         assert!(session.phase == Phase::Stopped);
         assert_eq!(session.samples.len(), 10);

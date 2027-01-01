@@ -6,30 +6,47 @@ mod app;
 mod bars;
 mod brand;
 mod dialog;
+mod game;
 mod graph;
 mod icons;
+mod keys;
+mod library;
 mod log;
 mod motion;
+mod recordings;
 mod session;
 mod settings;
+mod sound;
 mod stretches;
 mod theme;
+mod tray;
 mod widgets;
 
 use eframe::{egui, egui_wgpu, wgpu};
+
+/// How the system knows the app.
+pub const APP_ID: &str = "com.lani78.Lagtective";
 
 /// Usage: `lagtective [HOST | LOG]`. With a host it starts right away, and with
 /// the file of a log it shows that.
 fn main() -> eframe::Result {
     let host = std::env::args().nth(1);
+    // Not for users: see `game`.
+    if host.as_deref() == Some(game::TRAY) {
+        game::run();
+        return Ok(());
+    }
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("com.lani78.Lagtective")
+            .with_app_id(APP_ID)
             .with_inner_size([1120.0, 720.0])
             .with_min_inner_size([420.0, 660.0])
             .with_icon(icon()),
         ..Default::default()
     };
+    if std::env::var_os("LAGTECTIVE_DATA").is_some() {
+        options.persistence_path = recordings::data_dir().map(|dir| dir.join("app.ron"));
+    }
     // By default Vulkan comes first, but Windows machines do not reliably have
     // a working driver for it: Intel's has crashed under this app.
     if cfg!(windows)

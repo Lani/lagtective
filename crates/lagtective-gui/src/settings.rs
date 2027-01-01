@@ -2,12 +2,17 @@
 
 use std::time::Duration;
 
-use eframe::egui::{Align2, Id, Key, Rect, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Event, Id, Key, Pos2, Rect, Role, Sense, Ui, WidgetInfo, epaint::text::LayoutJob,
+    pos2, text::TextWrapping, vec2,
+};
 use lagtective_core::{Config, Family, parse_count, parse_seconds, parse_size, parse_ttl};
 use serde::{Deserialize, Serialize};
 
 use crate::dialog::{Go, buttons, heading};
+use crate::keys::{Shortcut, State};
 use crate::motion::Motion;
+use crate::recordings::DAYS;
 use crate::theme::{self, Palette};
 use crate::widgets::{Field, Kind, Segment, Segmented, TextButton, label};
 
@@ -34,6 +39,10 @@ pub struct Settings {
     pub count: Option<u64>,
     /// Look for the routers on the way, and ping them as well.
     pub routers: bool,
+    /// Marks lag, in any program, while pinging.
+    pub shortcut: Shortcut,
+    /// Record by itself what is pinged.
+    pub record: bool,
 }
 
 impl Default for Settings {
@@ -47,6 +56,8 @@ impl Default for Settings {
             ip: IpVersion::Any,
             count: config.count,
             routers: true,
+            shortcut: Shortcut::default(),
+            record: true,
         }
     }
 }
@@ -74,7 +85,15 @@ impl Settings {
     /// Itself if everything is within the limits. The file they are saved in
     /// can be edited.
     pub fn checked(self) -> Self {
-        Draft::of(&self).read().unwrap_or_default()
+        let checked = Draft::of(&self).read().unwrap_or_default();
+        let shortcut = match checked.shortcut.problem() {
+            Some(_) => Shortcut::default(),
+            None => checked.shortcut,
+        };
+        Self {
+            shortcut,
+            ..checked
+        }
     }
 }
 
@@ -85,6 +104,8 @@ struct Draft {
     texts: [String; 5],
     ip: IpVersion,
     routers: bool,
+    shortcut: Shortcut,
+    record: bool,
 }
 
 const INTERVAL: usize = 0;
@@ -115,6 +136,8 @@ impl Draft {
             ],
             ip: settings.ip,
             routers: settings.routers,
+            shortcut: settings.shortcut,
+            record: settings.record,
         }
     }
 
@@ -146,6 +169,8 @@ impl Draft {
             ip: self.ip,
             count: self.count()?,
             routers: self.routers,
+            shortcut: self.shortcut,
+            record: self.record,
         })
     }
 }
@@ -162,6 +187,11 @@ pub struct Page {
     fields: [Field; 5],
     ip: Segmented,
     routers: Segmented,
+    record: Segmented,
+    shortcut: TextButton,
+    /// Waiting for the keys of a new shortcut, and what was wrong with the last
+    /// ones.
+    capturing: Option<Option<&'static str>>,
     defaults: TextButton,
     cancel: TextButton,
     save: TextButton,
@@ -179,6 +209,9 @@ impl Page {
             fields: Default::default(),
             ip: Segmented::default(),
             routers: Segmented::default(),
+            record: Segmented::default(),
+            shortcut: TextButton::default(),
+            capturing: None,
             defaults: TextButton::default(),
             cancel: TextButton::default(),
             save: TextButton::new(Kind::Main),
@@ -187,6 +220,35 @@ impl Page {
 
     pub fn field_id(field: usize) -> Id {
         Id::unique(("setting", field))
+    }
+
+    /// Whether the next keys are for a new shortcut.
+    pub fn is_capturing(&self) -> bool {
+        self.capturing.is_some()
+    }
+
+    /// Before anything else gets the keys.
+    pub fn capture(&mut self, ctx: &egui::Context) {
+        if self.capturing.is_none() {
+            return;
+        }
+        let pressed = ctx.input_mut(|input| {
+            let pressed = Shortcut::pressed(input);
+            // Tab, Enter and Esc would do something else as well.
+            input
+                .events
+                .retain(|event| !matches!(event, Event::Key { .. } | Event::Text(_)));
+            pressed
+        });
+        let Some(pressed) = pressed else { return };
+        self.capturing = match pressed.problem() {
+            _ if pressed.key == Key::Escape => None,
+            Some(problem) => Some(Some(problem)),
+            None => {
+                self.draft.shortcut = pressed;
+                None
+            }
+        };
     }
 
     pub fn is_changed(&self) -> bool {
@@ -198,6 +260,7 @@ impl Page {
         &mut self,
         ui: &mut Ui,
         area: Rect,
+        state: &State,
         palette: &Palette,
         motion: &Motion,
     ) -> (Option<Go>, f32) {
@@ -217,7 +280,7 @@ impl Page {
             about.request_focus();
         }
         let mut y = title.bottom() + 4.0;
-        let note = "Changes apply the next time you start.";
+        let note = "Changes to the pings apply the next time you start.";
         let at = pos2(area.left(), y);
         let font = theme::text(13.0);
         label(ui, "note", at, Align2::LEFT_TOP, note, font, palette.muted);
@@ -238,7 +301,9 @@ impl Page {
             let color = if wrong { palette.lost } else { palette.muted };
             let at = pos2(row.left(), middle);
             let font = theme::text(12.5);
-            label(ui, name, at, Align2::LEFT_TOP, hint, font, color);
+            // What does not fit is told by pointing at it.
+            let room = row.width() - width - 10.0;
+            hint_within(ui, name, at, hint, font, color, room);
             let size = vec2(width, 36.0);
             Rect::from_min_size(pos2(row.right() - width, middle - size.y / 2.0), size)
         };
@@ -285,6 +350,58 @@ impl Page {
             self.draft.routers = i == 0;
         }
 
+        let keys = self.draft.shortcut.label();
+        let width = TextButton::width(ui, &keys).max(124.0);
+        let changed = self.draft.shortcut != self.saved.shortcut;
+        let (hint, wrong) = match (&self.capturing, state) {
+            (Some(Some(problem)), _) => ((*problem).to_owned(), true),
+            (Some(None), _) => ("Press the new keys, or Esc".to_owned(), false),
+            (None, State::Failed(problem)) if !changed => (problem.clone(), true),
+            (None, State::Works(Some(keys))) if !changed => {
+                (format!("Your desktop set it to {keys}"), false)
+            }
+            (None, State::Partly) if !changed => {
+                ("Doesn’t work in every program here".to_owned(), false)
+            }
+            _ => ("Also works in other programs".to_owned(), false),
+        };
+        let place = row(ui, "Shortcut to mark lag", &hint, wrong, width);
+        let text = if self.capturing.is_some() {
+            "Press keys…"
+        } else {
+            &keys
+        };
+        let button = self
+            .shortcut
+            .show(ui, place, "shortcut", text, 1.0, palette, motion);
+        let name = format!("Change the shortcut, now {keys}");
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+        if button.clicked() {
+            self.capturing = match self.capturing {
+                Some(_) => None,
+                None => Some(None),
+            };
+        } else if self.capturing.is_some()
+            && !button.has_focus()
+            && ui.input(|i| i.pointer.any_pressed())
+        {
+            self.capturing = None;
+        }
+
+        let hint = format!("Removed after {DAYS} days");
+        let place = row(ui, "Keep recordings", &hint, false, 124.0);
+        let segments = [
+            Segment::Named("On", "Keep recordings"),
+            Segment::Named("Off", "Do not keep recordings"),
+        ];
+        let chosen = Some(usize::from(!self.draft.record));
+        let picked = self
+            .record
+            .show(ui, place, "record", &segments, chosen, palette, motion);
+        if let Some(i) = picked {
+            self.draft.record = i == 0;
+        }
+
         let line = Rect::from_min_size(pos2(area.left(), y + 16.0), vec2(area.width(), 38.0));
         let width = TextButton::width(ui, "Restore defaults");
         let place = line.with_max_x(line.left() + width);
@@ -327,6 +444,29 @@ impl Page {
     }
 }
 
+/// A label that is cut off at `room`.
+fn hint_within(
+    ui: &Ui,
+    key: &str,
+    at: Pos2,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    room: f32,
+) {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(room);
+    let galley = ui.painter().layout_job(job);
+    let id = ui.scope_id().with(("hint", key));
+    let place = Rect::from_min_size(at, galley.size());
+    let response = ui.interact(place, id, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    if galley.elided {
+        response.on_hover_text(text);
+    }
+    ui.painter().galley(at, galley, color);
+}
+
 /// With a capital at the start, for a line of its own.
 fn capital(text: &str) -> String {
     let mut chars = text.chars();
@@ -348,6 +488,11 @@ mod tests {
             ip: IpVersion::V6,
             count: Some(20),
             routers: false,
+            shortcut: Shortcut {
+                alt: true,
+                ..Shortcut::default()
+            },
+            record: false,
         };
         for settings in [settings, Settings::default()] {
             assert_eq!(settings.clone().checked(), settings);

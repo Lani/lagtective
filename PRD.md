@@ -1,7 +1,7 @@
 # Lagtective: product requirements and status
 
 What the product is for, what has been built, why it was built that way, and
-what is still open. Last updated 2026-12-31, at version 0.2.0.
+what is still open. Last updated 2027-01-01, after version 0.2.0.
 
 | For | Read |
 |---|---|
@@ -77,6 +77,12 @@ easy to understand, and never make the user wait for an animation.
 | Settings are remembered, apply to the next start, and can be restored | Done |
 | Show by example that several hosts can be pinged | Done |
 | Remove a recent host | Done |
+| Mark a moment of lag with a button, or with a shortcut in any program while pinging, in game mode or not | Done |
+| Confirm a mark with a sound, and let the user change the shortcut | Done |
+| Show marks in the graph and the log, and go to them like to spikes | Done |
+| Say for each mark what was wrong in the 30 seconds before, or that the connection looked normal | Done |
+| Game mode: no window, only an icon in the tray, below 0.5% of one core and 30 MB | Done |
+| Record by itself, list the recordings, remove them after 30 days unless kept, and let the user turn it off | Done |
 | Show the version, the copyright, the license and where to get the source | Done |
 
 ### Website ([apps.lani78.com/lagtective](https://apps.lani78.com/lagtective/))
@@ -97,11 +103,10 @@ easy to understand, and never make the user wait for an animation.
 These were left out to keep the first version small. None has been ruled out,
 so check with the owner before building one.
 
-- Saving without being asked. Closing the app or starting a new ping discards
-  results that were not saved.
+- Deleting a recording in the app. It opens their folder for that.
 - A list of outages in the app. It shows how many there were and the longest; the
   command line lists them all.
-- Alerts, a full traceroute and running in the background.
+- Alerts, a full traceroute, and starting with the computer.
 - macOS. `lagtective-core` refuses to compile on anything but Linux and Windows.
 - Installers, signed builds and automatic updates.
 
@@ -129,6 +134,12 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
   to the window over a channel. Each target is a `Track`, and a `Session` reads
   like the one that is shown. The app needs `Sent` to draw a ping that is
   still waiting for its reply.
+- Game mode is a second process of the app, started with `--tray`, and the window
+  that comes back is a third, with `--resume` (`game.rs`). A new process says
+  `ready` once it can take over. Then the old one stops, closes the files and
+  writes one line to it, the `Handover`. The results are not in that line but in
+  the recording, which the new one reads and adds to.
+- `keys.rs`, `tray.rs` and `sound.rs` have a backend for each system, like the core.
 - Network code belongs in `lagtective-core`, so both front ends get it.
 
 ## Decisions and why
@@ -160,7 +171,6 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | The rows show the delay each part of the way added, not the latency of each target | A delay near by shows up at everything behind it, so all rows would light up and leave it to the user to find the first |
 | A router never counts as slower than what lies behind it | Routers may answer pings late while they pass on others at full speed |
 | A spike is more than 5 ms above what is usual for that part, and more than 4 times its usual deviation. Usual is the median of the 300 pings before | Most spikes are small, and a fixed limit in ms would miss them near by and find them all the time far away |
-| The app saves only when asked, and then keeps adding | No files that nobody asked for, and a crash loses little |
 | rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
 | Controls drawn by the app itself | Stock egui controls look like a developer tool |
@@ -178,7 +188,16 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | Latest stable Rust and dependencies | The project is new and has no older platform to support |
 | The name is Lagtective | Lag + detective: it finds out who did it, and gamers get it at once. On 26 December 2026 it was free as .com, .app, crate and GitHub repository. LagWitness, Sherlag, Pingquisition and others were considered |
 | AGPL-3.0 | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
-| Recordings will be saved by themselves, and removed after 30 days unless kept (not built yet) | People only know afterwards that they needed one. Until it is built, the app saves only when asked |
+| The app records by itself, and removes recordings after 30 days unless kept | People only know afterwards that they needed one. Before, it saved only when asked. What the user saves elsewhere is never removed |
+| Kept recordings are in a folder of their own, `kept` | There is no list that can get lost or out of step with the files |
+| Game mode is a process of its own | Closing the window works, but the graphics driver stays loaded: 107 to 145 MB on both systems, and on Linux 19 MB more each time |
+| Two processes hand over through the recording | It has to be written anyway, and the way back is the same as opening a log. Between the two, about 20 ms pass |
+| Game mode pings as often as set, not twice per second | A graph with two intervals would be hard to compare. Two per second did not make the routers of one connection drop pings, so whoever wants that can set it |
+| The shortcut is Ctrl+F8 | While it pings, no other program gets these keys, so they have to be rare. Letters and digits need Ctrl or Alt |
+| `RegisterHotKey` on Windows, the desktop portal on Wayland, and a key grab on X11 | The normal way on each. Nothing is put into the game or drawn over it, which anti-cheat could take for a cheat |
+| The sound is made in the code, and played by what the system has | No file and no license for it, and no audio library |
+| A mark looks at the 30 seconds before, and tells the worst of them | People press late. A lost ping counts as much as a second of delay |
+| A mark is a line in the log, about the first host | Every line has a host, and the file stays one table |
 | The website is apps.lani78.com/lagtective, on GitHub Pages | Free, and one subdomain serves all apps. A .com for each free app would add up |
 | The website is made with Zola from `site/`, in this repository | One program without dependencies, and the manual changes together with the app |
 | Releases, checksums, licenses and drawings are collected when the website is built | Nothing is written twice, and the pages need no JavaScript to show them |
@@ -224,7 +243,16 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - A host name is looked up once, at the start. The first address is used that has
   the IP version that was asked for.
 - Windows does not report the reply TTL over IPv6.
-- The app keeps every result of every target in memory until the next start.
+- The shortcut may not reach the app while a program that runs as administrator
+  is in front. That has not been tried.
+- On GNOME the tray icon, and so game mode, needs an extension. The app says so.
+- On Wayland without a portal for shortcuts, they only work in X11 programs, which
+  many games are. The settings say so.
+- Game mode does not look for the routers again. If it starts before they were
+  found, it finds them itself.
+- An outage that is under way when game mode starts or ends is listed as two.
+- The app keeps every result of every target in memory until the next start, but
+  not in game mode.
 - The app used about 15% of one core and 320 MB of memory in a release build on
   one Windows machine. Nobody has tried to lower this.
 
@@ -252,7 +280,18 @@ ignore pings. Finding the routers was tried on both systems on a real connection
 The app has tests for that too, which only run when asked, as they need internet:
 `cargo test -p lagtective-gui -- --ignored`.
 
+Game mode was tried with the real app on both systems: to the tray and back while
+pinging, Ctrl+F8 before, during and after with another program in front, and the
+cost. On Linux that was a virtual X server and stand-ins for the tray and the
+portal. Stop in the tray was tried on Linux only. Windows was tried with a
+build by the GNU toolchain, not with the one that is released.
+
 Not checked:
+
+- The shortcut in real games, in full screen, with anti-cheat, or in programs that
+  run as administrator.
+- The tray icon and the shortcut on a real GNOME or KDE.
+- Whether the sound can be heard. It was only tried that it does no harm.
 
 - A normal Linux desktop. On Linux the app has only been run under WSL.
 - IPv6 beyond loopback, including finding routers, because the development machine has no IPv6 connection.

@@ -13,7 +13,7 @@ use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
 use crate::session::{Phase, Sample, Session, format_ms};
 use crate::stretches::spikes;
 use crate::theme::{self, Palette};
-use crate::widgets::{IconButton, Segment, Segmented, Surface, pill};
+use crate::widgets::{IconButton, Segment, Segmented, Surface, TextButton, focus_ring, pill};
 
 /// Spans offered as presets, in seconds.
 const SPANS: [f64; 3] = [60.0, 600.0, 3600.0];
@@ -25,6 +25,20 @@ const LEFT: f32 = 66.0;
 const RIGHT: f32 = 30.0;
 const TOP: f32 = 54.0;
 const BOTTOM: f32 = 40.0;
+
+/// What was asked for with a button here.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ask {
+    Mark,
+    GameMode,
+}
+
+/// A button that is only an icon if there is no room for text.
+#[derive(Default)]
+struct Asking {
+    text: TextButton,
+    icon: IconButton,
+}
 
 pub struct Graph {
     /// The time at the right edge while live. Runs with the clock, and glides
@@ -48,6 +62,14 @@ pub struct Graph {
     live: IconButton,
     live_shown: Spring,
     pub bars: Bars,
+    mark: Asking,
+    game: Asking,
+    /// Taken by whoever does it.
+    pub asked: Option<Ask>,
+    /// The keys that mark lag, to tell about them.
+    pub shortcut: String,
+    /// The mark that is pointed at.
+    pub over_mark: Option<usize>,
     /// The moment that was clicked or gone to. It stays until released, and
     /// holds the view meanwhile.
     pin: Option<f64>,
@@ -55,7 +77,7 @@ pub struct Graph {
     ignore_pointer: bool,
     /// Times at the left and right edge.
     in_view: (f64, f64),
-    /// The times of all spikes and losses, and what they were found in.
+    /// The times of all spikes, losses and marks, and what they were found in.
     spikes: (Option<(u64, usize, usize)>, Vec<f64>),
 }
 
@@ -86,6 +108,11 @@ impl Default for Graph {
             live: IconButton::default(),
             live_shown: Spring::new(0.0),
             bars: Bars::default(),
+            mark: Asking::default(),
+            game: Asking::default(),
+            asked: None,
+            shortcut: String::new(),
+            over_mark: None,
             pin: None,
             ignore_pointer: false,
             in_view: (0.0, 0.0),
@@ -191,6 +218,21 @@ impl Graph {
         self.pin = None;
     }
 
+    /// The mark that is pinned.
+    pub fn pinned_mark(&self, session: &Session) -> Option<usize> {
+        let time = self.pin?;
+        session.marks.iter().position(|mark| mark.at == time)
+    }
+
+    /// Pin a mark, or let go of it if it is.
+    pub fn toggle_mark(&mut self, session: &Session, index: usize) {
+        if self.pinned_mark(session) == Some(index) {
+            self.pin = None;
+        } else if let Some(mark) = session.marks.get(index) {
+            self.go_to(mark.at);
+        }
+    }
+
     /// Pin a moment, and bring it into view if it is not.
     fn go_to(&mut self, time: f64) {
         self.pin = Some(time);
@@ -217,7 +259,7 @@ impl Graph {
         }
     }
 
-    /// The time of the nearest spike or loss before or after the pinned
+    /// The time of the nearest spike, loss or mark before or after the pinned
     /// moment, or else the edge of the view.
     fn spike(&mut self, session: &Session, forward: bool) -> Option<f64> {
         let version = Some(session.version());
@@ -225,7 +267,9 @@ impl Graph {
             let samples = &session.samples;
             let found = spikes(samples, 0..samples.len());
             let times = found.iter().map(|spike| samples[spike.peak].sent);
-            self.spikes = (version, times.collect());
+            let mut times: Vec<_> = times.chain(session.marks.iter().map(|m| m.at)).collect();
+            times.sort_by(f64::total_cmp);
+            self.spikes = (version, times);
         }
         let from = self.pin.unwrap_or(self.in_view.1);
         let mut times = self.spikes.1.iter().copied();
@@ -252,6 +296,7 @@ impl Graph {
         session: &Session,
         arrived: usize,
         highlight: Option<usize>,
+        highlight_mark: Option<usize>,
         palette: &Palette,
         motion: &Motion,
     ) -> Option<usize> {
@@ -335,6 +380,8 @@ impl Graph {
             painter.circle_filled(tip, 4.5, color);
         }
 
+        self.flags(ui, &painter, view, session, highlight_mark, palette);
+
         let hovered = response
             .hover_pos()
             .filter(|p| p.y > plot.top() - 6.0 && !response.dragged())
@@ -371,6 +418,53 @@ impl Graph {
             keep_moving(ui, session, view.scale);
         }
         hovered
+    }
+
+    /// The marks, as flags on poles.
+    fn flags(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        view: View,
+        session: &Session,
+        highlight: Option<usize>,
+        palette: &Palette,
+    ) {
+        self.over_mark = None;
+        let pinned = self.pinned_mark(session);
+        let first = session.marks.partition_point(|m| m.at < self.in_view.0);
+        let mut clicked = None;
+        for (i, mark) in session.marks.iter().enumerate().skip(first) {
+            let x = view.x(mark.at);
+            if x > view.plot.right() + RIGHT {
+                break;
+            }
+            // The pole is at the moment, and the cloth beside it.
+            let c = pos2(x + 4.0, view.plot.top() + 6.5);
+            let place = Rect::from_center_size(c, vec2(20.0, 24.0));
+            let id = ui.scope_id().with(("mark", i));
+            let response = ui
+                .interact(place, id, Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let label = format!("Lag marked at {}", session.time_of_mark(mark));
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            if response.hovered() {
+                self.over_mark = Some(i);
+            }
+            if response.clicked() {
+                clicked = Some(i);
+            }
+            let lit = response.hovered() || pinned == Some(i) || highlight == Some(i);
+            let color = if lit { palette.ink } else { palette.muted };
+            let color = color.gamma_multiply(view.edge(x));
+            let line = Stroke::new(1.0, color.gamma_multiply(0.45));
+            painter.vline(x, view.plot.top() + 13.0..=view.plot.bottom(), line);
+            icons::flag(painter, c, color);
+            focus_ring(ui, &response, palette);
+        }
+        if let Some(i) = clicked {
+            self.toggle_mark(session, i);
+        }
     }
 
     fn run_clock(&mut self, session: &Session, motion: &Motion) {
@@ -622,10 +716,10 @@ impl Graph {
         for forward in [true, false] {
             let there = self.spike(session, forward).is_some();
             let (state, place, label, none, key) = if forward {
-                let none = "No later spikes";
+                let none = "Nothing later";
                 (&mut self.next, 0.0, "Next spike", none, "Shift+Right")
             } else {
-                let none = "No earlier spikes";
+                let none = "Nothing earlier";
                 (
                     &mut self.previous,
                     1.0,
@@ -636,7 +730,7 @@ impl Graph {
             };
             state.disabled = !there;
             let hint = if there {
-                format!("{label} or loss ({key})")
+                format!("{label}, loss or mark ({key})")
             } else {
                 none.to_owned()
             };
@@ -659,6 +753,57 @@ impl Graph {
         }
         if let Some(forward) = jump {
             self.jump(session, forward);
+        }
+
+        if session.phase == Phase::Running {
+            let marking = format!(
+                "Mark this moment, also in other programs ({})",
+                self.shortcut
+            );
+            let playing = "Close this window and go on in the background (Ctrl+G)".to_owned();
+            // Nothing to go on with yet.
+            let ready = !session.samples.is_empty();
+            let wide = rect.width() >= 580.0;
+            let mut left = rect.left() + if wide { 20.0 } else { 14.0 };
+            for (ask, label, hint, ready) in [
+                (Ask::Mark, "Mark lag", marking, true),
+                (Ask::GameMode, "Game mode", playing, ready),
+            ] {
+                let state = match ask {
+                    Ask::Mark => &mut self.mark,
+                    Ask::GameMode => &mut self.game,
+                };
+                let width = if wide {
+                    TextButton::width(ui, label)
+                } else {
+                    IconButton::SIZE
+                };
+                let place = Rect::from_min_size(pos2(left, spans.top()), vec2(width, size.y));
+                left = place.right() + if wide { 6.0 } else { 4.0 };
+                let response = if wide {
+                    let id = label;
+                    state.text.show(ui, place, id, label, 1.0, palette, motion)
+                } else {
+                    let on = Surface::Tonal;
+                    let icon = &mut state.icon;
+                    icon.show(
+                        ui,
+                        place,
+                        label,
+                        on,
+                        1.0,
+                        palette,
+                        motion,
+                        |painter, c, color| match ask {
+                            Ask::Mark => icons::flag(painter, c, color),
+                            Ask::GameMode => icons::gamepad(painter, c, color),
+                        },
+                    )
+                };
+                if response.on_hover_text(hint).clicked() && ready {
+                    self.asked = Some(ask);
+                }
+            }
         }
 
         let shown = f64::from(u8::from(self.is_away()));
