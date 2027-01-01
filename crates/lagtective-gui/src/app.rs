@@ -16,11 +16,15 @@ use mundy::{ColorScheme, Interest, Preferences, ReducedMotion, Subscription};
 use serde::{Deserialize, Serialize};
 
 use crate::dialog::Dialogs;
-use crate::graph::Graph;
+use crate::game::{self, Starting};
+use crate::graph::{Ask, Graph};
 use crate::icons;
+use crate::keys::{Keys, State};
+use crate::library::{Did, Library};
 use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
-use crate::session::{Missing, Phase, Session, format_ms, parse_hosts};
+use crate::recordings;
+use crate::session::{Handover, Missing, Phase, Session, format_ms, parse_hosts};
 use crate::settings::Settings;
 use crate::stretches::{self, Text, Tone};
 use crate::theme::{self, Palette};
@@ -32,6 +36,9 @@ const MARGIN: f32 = 20.0;
 const FOCUS_HOST: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 const OPEN_LOG: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+const GAME_MODE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+/// How long the answer for a new mark is shown, in seconds.
+const ANSWER: f64 = 10.0;
 const MAX_RECENT: usize = 4;
 
 /// What is remembered between runs.
@@ -81,6 +88,19 @@ pub struct App {
     opening: Option<Receiver<Result<Session, String>>>,
     /// The sample the pointer is on, and whether that is in the graph.
     pointed: Option<(usize, bool)>,
+    /// The mark the pointer is on, or that is pinned.
+    pointed_mark: Option<usize>,
+    /// Listens for the shortcut in all programs, while pinging.
+    keys: Option<Keys>,
+    /// Not in tests, as they would take the keys from whoever is working.
+    listens: bool,
+    /// Whether it was said that the shortcut does not work.
+    told_keys: bool,
+    /// The other process, while it starts.
+    leaving: Option<Starting>,
+    /// What another process left to go on with.
+    resuming: Option<Receiver<Option<Handover>>>,
+    library: Library,
 
     graph: Graph,
     log: Log,
@@ -95,6 +115,8 @@ pub struct App {
     themes: Segmented,
     open_log: IconButton,
     open_settings: IconButton,
+    home: IconButton,
+    home_shown: Spring,
     dialogs: Dialogs,
     suggestions: Vec<Suggestion>,
     latency: RollingText,
@@ -108,7 +130,19 @@ impl App {
         let saved = cc.storage.map(Saved::load).unwrap_or_default();
         let mut app = Self::with(&cc.egui_ctx, saved);
         app.watch_system(&cc.egui_ctx);
-        if let Some(file) = host.as_ref().map(Path::new).filter(|f| f.is_file()) {
+        app.listens = true;
+        app.library = Library::new(recordings::dir());
+        app.library.refresh(&cc.egui_ctx);
+        if host.as_deref() == Some(game::RESUME) {
+            let (tx, rx) = channel();
+            app.resuming = Some(rx);
+            app.open.jump(1.0);
+            let ctx = cc.egui_ctx.clone();
+            thread::spawn(move || {
+                _ = tx.send(game::take_over());
+                ctx.request_repaint();
+            });
+        } else if let Some(file) = host.as_ref().map(Path::new).filter(|f| f.is_file()) {
             app.read_log(&cc.egui_ctx, Some(file.to_owned()));
         } else if let Some(host) = host {
             app.host = host;
@@ -134,6 +168,13 @@ impl App {
             session: None,
             opening: None,
             pointed: None,
+            pointed_mark: None,
+            keys: None,
+            listens: false,
+            told_keys: false,
+            leaving: None,
+            resuming: None,
+            library: Library::new(None),
             graph: Graph::default(),
             log: Log::default(),
             dark: None,
@@ -145,6 +186,8 @@ impl App {
             themes: Segmented::default(),
             open_log: IconButton::default(),
             open_settings: IconButton::default(),
+            home: IconButton::default(),
+            home_shown: Spring::new(0.0),
             dialogs: Dialogs::default(),
             suggestions: Vec::new(),
             latency: RollingText::default(),
@@ -182,7 +225,10 @@ impl App {
         self.graph.make_room(self.saved.settings.interval);
         self.log = Log::default();
         self.latency = RollingText::default();
-        self.session = Some(Session::start(host, &self.saved.settings, ctx));
+        let settings = &self.saved.settings;
+        let record_in = self.library.dir().filter(|_| settings.record);
+        self.keys = None;
+        self.session = Some(Session::start(host, settings, record_in, ctx));
     }
 
     /// Read a log on another thread, as it can be large. Asks for the file if
@@ -219,10 +265,114 @@ impl App {
         self.problem = None;
         self.pointed = None;
         self.graph.restart();
-        self.graph.show_all(&session);
+        if session.is_active() {
+            self.graph.make_room(session.interval);
+            self.graph.bars.open_now();
+        } else {
+            self.graph.show_all(&session);
+        }
         self.log = Log::default();
         self.latency = RollingText::default();
         self.session = Some(session);
+    }
+
+    /// Back to the start screen, unless that would lose something.
+    fn go_home(&mut self, ctx: &egui::Context) {
+        self.session = None;
+        self.problem = None;
+        self.pointed = None;
+        self.library.refresh(ctx);
+        ctx.memory_mut(|m| m.request_focus(Id::unique("host")));
+    }
+
+    /// Listen for the shortcut as long as there are pings.
+    fn listen(&mut self, ctx: &egui::Context) {
+        let shortcut = self.saved.settings.shortcut;
+        self.graph.shortcut = shortcut.label();
+        let session = self.session.as_ref().filter(|s| s.is_active());
+        // The keys for a new shortcut may be the same as those of the old one.
+        let session = session.filter(|_| !self.dialogs.is_capturing());
+        let Some(session) = session else {
+            self.keys = None;
+            return;
+        };
+        // The window hears what the system does not tell.
+        if ctx.input_mut(|input| shortcut.consume(input)) {
+            session.marker().mark();
+        }
+        if !self.listens || self.keys.as_ref().is_some_and(|k| k.shortcut == shortcut) {
+            return;
+        }
+        // Frees the old ones first.
+        self.keys = None;
+        let marker = session.marker();
+        self.keys = Some(Keys::listen(shortcut, move || marker.mark()));
+        self.told_keys = false;
+    }
+
+    /// Start the icon in the tray. The rest happens once it is there.
+    fn start_game_mode(&mut self, ctx: &egui::Context) {
+        let ready = |s: &Session| s.phase == Phase::Running && !s.samples.is_empty();
+        let Some(session) = self.session.as_ref().filter(|s| ready(s)) else {
+            return;
+        };
+        if self.leaving.is_some() {
+            return;
+        }
+        // Also if nothing is recorded otherwise.
+        if let Some(dir) = self.library.dir() {
+            session.record_in(dir);
+        }
+        if session.recording().is_none() {
+            let problem = session.save_problem();
+            let problem = problem.unwrap_or("Couldn’t record, which game mode needs.".to_owned());
+            self.problem = Some(problem);
+            return;
+        }
+        self.problem = None;
+        let ctx = ctx.clone();
+        self.leaving = Some(game::launch(game::TRAY, move || ctx.request_repaint()));
+    }
+
+    /// Hand over the pings and close, once the other process is ready.
+    fn leave(&mut self, ctx: &egui::Context) {
+        let Some(Ok(result)) = self.leaving.as_ref().map(Receiver::try_recv) else {
+            return;
+        };
+        self.leaving = None;
+        let session = self.session.as_mut().filter(|s| s.is_active());
+        let Some(session) = session else { return };
+        let successor = match result {
+            Ok(successor) => successor,
+            Err(problem) => {
+                self.problem = Some(format!("Couldn’t start game mode: {problem}."));
+                return;
+            }
+        };
+        let Some(mut handover) = session.hand_over() else {
+            self.problem = Some("Couldn’t start game mode: the recording failed.".to_owned());
+            return;
+        };
+        handover.settings.shortcut = self.saved.settings.shortcut;
+        self.keys = None;
+        if successor.give(&handover).is_ok() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.resume(ctx, &handover);
+            self.problem = Some("Couldn’t start game mode: it ended right away.".to_owned());
+        }
+    }
+
+    /// Go on with what another process did.
+    fn resume(&mut self, ctx: &egui::Context, handover: &Handover) {
+        self.keys = None;
+        match Session::resume(handover, ctx) {
+            Ok(session) => self.show_log(session),
+            Err(problem) => {
+                self.host.clone_from(&handover.host);
+                self.problem = Some(format!("Couldn’t open the recording: {problem}."));
+            }
+        }
     }
 
     fn remember(&mut self, host: &str) {
@@ -450,6 +600,20 @@ impl App {
     /// else what stands out in view. The short version is for when the first
     /// does not fit.
     fn story(&self, session: &Session, moment: Option<usize>, wide: bool) -> Option<(Text, Text)> {
+        let new = session.marks.last();
+        let new =
+            new.filter(|mark| session.phase == Phase::Running && session.now() - mark.at < ANSWER);
+        let mark = match self.pointed_mark {
+            Some(mark) => session.marks.get(mark),
+            None => new.filter(|_| moment.is_none()),
+        };
+        if let Some(mark) = mark {
+            let answer = stretches::answer(session, mark);
+            let time = session.time_of_mark(mark);
+            let mut full = vec![(format!("Lag marked {time} · "), Tone::Quiet)];
+            full.extend(answer.iter().cloned());
+            return Some((full, answer));
+        }
         if let Some(index) = moment {
             let mut texts = [false, true].map(|brief| stretches::explain(session, index, brief));
             if wide {
@@ -683,14 +847,37 @@ impl App {
 
         let Some(session) = &self.session else { return };
         let pointed = self.pointed.take();
+        let over_log = self.log.over_mark.map(|over| over.0);
         let from_log = pointed.filter(|p| !p.1).map(|p| p.0);
         let from_graph = pointed.filter(|p| p.1).map(|p| p.0);
-        let on_graph = self
+        let on_graph = self.graph.show(
+            ui, graph, session, arrived, from_log, over_log, palette, motion,
+        );
+        let over_graph = self.graph.over_mark;
+        let pinned_mark = self
             .graph
-            .show(ui, graph, session, arrived, from_log, palette, motion);
-        let on_log = self
-            .log
-            .show(ui, log, session, arrived, from_graph, palette, motion);
+            .pinned_mark(session)
+            .filter(|_| on_graph.is_none());
+        let on_log = self.log.show(
+            ui,
+            log,
+            session,
+            arrived,
+            from_graph,
+            over_graph.or(pinned_mark),
+            palette,
+            motion,
+        );
+        if let Some((mark, true)) = self.log.over_mark {
+            self.graph.toggle_mark(session, mark);
+        }
+        let over_log = self.log.over_mark.map(|over| over.0);
+        let pinned_mark = pinned_mark.filter(|_| on_log.is_none());
+        let pointed_mark = over_graph.or(over_log).or(pinned_mark);
+        if self.pointed_mark != pointed_mark {
+            self.pointed_mark = pointed_mark;
+            ui.request_repaint();
+        }
         if self.log.went_to_newest() {
             self.graph.unpin();
         }
@@ -709,11 +896,27 @@ impl App {
             self.latency = RollingText::default();
             ui.request_repaint();
         }
+        match self.graph.asked.take() {
+            Some(Ask::Mark) => {
+                if let Some(session) = &self.session {
+                    session.marker().mark();
+                }
+            }
+            Some(Ask::GameMode) => self.start_game_mode(ui.ctx()),
+            None => {}
+        }
         if self.pointed != pointed {
             // The other half only learns about it in the next frame.
             ui.request_repaint();
         }
     }
+}
+
+/// For the middle of a sentence.
+fn lower(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_ascii_lowercase());
+    first.into_iter().chain(chars).collect()
 }
 
 /// One line of text in the colours of its parts, cut off at `width`.
@@ -762,7 +965,25 @@ impl eframe::App for App {
             }
         }
         if let Some(problem) = self.session.as_ref().and_then(Session::save_problem) {
-            self.problem = Some(format!("Couldn’t save the log: {problem}."));
+            self.problem = Some(problem);
+        }
+        if let Some(Ok(handover)) = self.resuming.as_ref().map(Receiver::try_recv) {
+            self.resuming = None;
+            match handover {
+                Some(handover) => self.resume(&ctx, &handover),
+                // It changed its mind.
+                None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+        self.leave(&ctx);
+        self.listen(&ctx);
+        if let Some(State::Failed(why)) = self.keys.as_ref().map(Keys::state)
+            && !self.told_keys
+        {
+            self.told_keys = true;
+            let keys = self.saved.settings.shortcut.label();
+            let problem = format!("{keys} only works in this window: {}.", lower(&why));
+            self.problem.get_or_insert(problem);
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
         if dropped.is_some() {
@@ -776,6 +997,9 @@ impl eframe::App for App {
         if keys && ctx.input_mut(|i| i.consume_shortcut(&OPEN_LOG)) {
             self.read_log(&ctx, None);
         }
+        if keys && ctx.input_mut(|i| i.consume_shortcut(&GAME_MODE)) {
+            self.start_game_mode(&ctx);
+        }
         if keys && ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
             self.open_settings(&ctx);
         }
@@ -787,8 +1011,10 @@ impl eframe::App for App {
             // without ending the pings.
             if self.graph.is_away() {
                 self.graph.go_live();
-            } else {
+            } else if session.is_active() {
                 session.stop();
+            } else if session.is_safe() {
+                self.go_home(&ctx);
             }
         }
         // Arrow keys belong to whatever has the focus.
@@ -807,7 +1033,8 @@ impl eframe::App for App {
 
         let window = ui.max_rect();
         ui.painter().rect_filled(window, 0.0, palette.ground);
-        let target = f64::from(u8::from(self.session.is_some()));
+        let results = self.session.is_some() || self.resuming.is_some();
+        let target = f64::from(u8::from(results));
         let open = self.open.toward(target, &motion, 0.45);
 
         let themes = Rect::from_min_size(
@@ -815,15 +1042,17 @@ impl eframe::App for App {
             vec2(114.0, 36.0),
         );
         let width = (window.width() - 2.0 * MARGIN).min(540.0);
+        // The recordings need room below it.
+        let up = lerp(0.02, 0.16, self.library.step(&motion));
         let centered = Rect::from_center_size(
-            window.center() + vec2(0.0, -window.height() * 0.02),
+            window.center() + vec2(0.0, -window.height() * up),
             vec2(width, 52.0),
         );
         // In a narrow window the host field needs the room.
         let open_size = themes.height();
-        let has_room = window.width() >= 500.0;
+        let has_room = window.width() >= 560.0;
         let left_of_themes = if has_room {
-            2.0 * (open_size + 8.0) + 12.0
+            3.0 * (open_size + 8.0) + 12.0
         } else {
             16.0
         };
@@ -852,6 +1081,15 @@ impl eframe::App for App {
         }
         if open < 0.5 {
             self.start_screen(ui, field, open, &palette, &motion);
+            if open <= 0.0 {
+                let top = field.bottom() + if self.problem.is_some() { 114.0 } else { 82.0 };
+                let area = Rect::from_x_y_ranges(field.x_range(), top..=window.bottom() - 12.0);
+                match self.library.show(ui, area, &palette, &motion) {
+                    Some(Did::Open(path)) => self.read_log(&ctx, Some(path)),
+                    Some(Did::Fail(problem)) => self.problem = Some(problem),
+                    None => {}
+                }
+            }
         }
         self.command_bar(ui, field, &palette, &motion);
         let shown = if has_room { 1.0 } else { 1.0 - open * 2.0 };
@@ -896,6 +1134,27 @@ impl eframe::App for App {
             {
                 self.open_settings(&ctx);
             }
+            let over = self.session.as_ref().is_some_and(|s| !s.is_active());
+            let there = f64::from(u8::from(over && has_room));
+            let there = self.home_shown.toward(there, &motion, SNAPPY);
+            if there > 0.01
+                && self
+                    .home
+                    .show(
+                        ui,
+                        place(2.0),
+                        "Back to start",
+                        tonal,
+                        there,
+                        &palette,
+                        &motion,
+                        icons::home,
+                    )
+                    .on_hover_text("Back to the start screen")
+                    .clicked()
+            {
+                self.go_home(&ctx);
+            }
         }
         self.theme_switch(ui, themes, &palette, &motion);
 
@@ -914,7 +1173,8 @@ impl eframe::App for App {
             let font = theme::text(14.0);
             ui.painter().text(pos, anchor, problem, font, palette.lost);
         }
-        if let Some(settings) = self.dialogs.show(&ctx, &palette, &motion) {
+        let state = self.keys.as_ref().map(Keys::state).unwrap_or_default();
+        if let Some(settings) = self.dialogs.show(&ctx, &state, &palette, &motion) {
             self.saved.settings = settings;
         }
         if motion.moving() {
@@ -1230,7 +1490,7 @@ mod tests {
             seen.insert(id);
         }
         // Five fields, two choices and four buttons.
-        assert_eq!(seen.len(), 5 + 3 + 2 + 4);
+        assert_eq!(seen.len(), 5 + 3 + 2 + 1 + 2 + 4);
 
         // To the other page and back.
         harness.get_by_label("About").focus();
@@ -1577,6 +1837,185 @@ mod tests {
             harness.run_steps(90);
             assert!(!harness.state().graph.is_away());
         }
+    }
+
+    #[test]
+    fn lag_can_be_marked() {
+        for (theme, name) in [
+            (ThemePreference::Light, "mark-light"),
+            (ThemePreference::Dark, "mark-dark"),
+        ] {
+            let mut harness = harness([1120.0, 720.0], theme, 0);
+            let mut session = way();
+            session.mark_at(39.0);
+            session.mark_at(74.5);
+            harness.state_mut().session = Some(session);
+            harness.run_steps(90);
+            let marks = |h: &Harness<'static, App>| h.state().session.as_ref().unwrap().marks.len();
+            // The shortcut works in the window by itself.
+            press(&mut harness, Modifiers::CTRL, Key::F8);
+            assert_eq!(marks(&harness), 3);
+            assert!(
+                story(&harness).starts_with("Lag marked "),
+                "{}",
+                story(&harness)
+            );
+            shot(&mut harness, &format!("{name}-new"));
+            // Go back to the others.
+            press(&mut harness, Modifiers::NONE, Key::Escape);
+            for expected in [74.5, 39.0] {
+                let marks = harness.state().session.as_ref().unwrap().marks.clone();
+                let at = |app: &App| app.pointed_mark.map(|i| marks[i].at);
+                for _ in 0..12 {
+                    press(&mut harness, Modifiers::SHIFT, Key::ArrowLeft);
+                    if at(harness.state()).is_some_and(|at| (at - expected).abs() < 0.01) {
+                        break;
+                    }
+                }
+                let at = at(harness.state()).unwrap();
+                assert!((at - expected).abs() < 0.01, "{at}");
+                let story = story(&harness);
+                assert!(
+                    story.contains("earlier") || story.contains("moment"),
+                    "{story}"
+                );
+            }
+            shot(&mut harness, name);
+        }
+    }
+
+    #[test]
+    fn marks_are_in_the_log_too() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().session = Some(way());
+        harness.run_steps(60);
+        harness.get_by_label("Mark lag").click();
+        harness.run_steps(60);
+        let row = harness.get_by_label_contains(", lag marked").rect();
+        harness.get_by_label_contains("Lag marked at");
+        harness.hover_at(row.center());
+        harness.run_steps(60);
+        assert_eq!(harness.state().pointed_mark, Some(0));
+        harness.get_by_label_contains(", lag marked").click();
+        harness.run_steps(60);
+        harness.hover_at(pos2(10.0, 10.0));
+        harness.run_steps(60);
+        assert_eq!(harness.state().pointed_mark, Some(0));
+        assert!(harness.state().graph.is_away());
+        shot(&mut harness, "mark-log");
+        let text = harness.state().session.as_ref().unwrap().as_text();
+        assert_eq!(text.matches("Lag marked. ").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn recordings_are_on_the_start_screen() {
+        use lagtective_core::{Config, Entry, LogFile, ProbeResult, Recorder, Target};
+        let name = format!("lagtective-library-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = jiff::Timestamp::now();
+        let hosts = [
+            "1.1.1.1 8.8.8.8",
+            "example.com",
+            "game.example.com",
+            "1.1.1.1",
+        ];
+        for (i, hosts) in hosts.into_iter().cycle().take(9).enumerate() {
+            let start = now - jiff::SignedDuration::from_mins(300 + 700 * i as i64);
+            let file = LogFile::create(&dir.join(format!("{i}.csv"))).unwrap();
+            for host in hosts.split(' ') {
+                let target = Target::new(host, "1.1.1.1".parse().unwrap());
+                let (_, mut first) = Recorder::start(&target, &Config::default());
+                if let Entry::Start(first) = &mut first {
+                    first.time = start;
+                }
+                let mut entries = vec![first];
+                for k in 0..20 {
+                    let time = start + jiff::SignedDuration::from_secs(k * 40 * (i as i64 + 1));
+                    let result = match k {
+                        5..9 => ProbeResult::Lost { certain: true },
+                        _ => ProbeResult::Reply {
+                            from: target.address,
+                            rtt: std::time::Duration::from_millis(9),
+                            ttl: None,
+                            late: false,
+                        },
+                    };
+                    let seq = k as u64 + 1;
+                    entries.push(Entry::Probe(lagtective_core::Probe { seq, time, result }));
+                    if k == 9 && i % 2 == 0 {
+                        entries.push(Entry::Mark { time });
+                    }
+                }
+                file.write(&target, &entries);
+            }
+            file.close().unwrap();
+        }
+        for (size, theme, name) in [
+            ([1120.0, 720.0], ThemePreference::Light, "library-light"),
+            ([1120.0, 720.0], ThemePreference::Dark, "library-dark"),
+            ([420.0, 660.0], ThemePreference::Light, "library-smallest"),
+        ] {
+            let mut harness = harness(size, theme, 0);
+            harness.state_mut().library = Library::new(Some(dir.clone()));
+            harness.state_mut().library.set(recordings::list(&dir, now));
+            harness.run_steps(90);
+            harness.get_by_label("Show in folder");
+            shot(&mut harness, name);
+        }
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().library = Library::new(Some(dir.clone()));
+        harness.state_mut().library.set(recordings::list(&dir, now));
+        harness.run_steps(90);
+        harness.get_all_by_label("Keep").next().unwrap().click();
+        harness.run_steps(60);
+        assert!(dir.join("kept/0.csv").exists());
+        harness
+            .get_all_by_label_contains("1.1.1.1 8.8.8.8, ")
+            .next()
+            .unwrap()
+            .click();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while harness.state().session.is_none() && std::time::Instant::now() < deadline {
+            harness.run_steps(1);
+        }
+        harness.run_steps(90);
+        assert_eq!(harness.state().session.as_ref().unwrap().samples.len(), 20);
+        shot(&mut harness, "library-opened");
+        // And back.
+        harness.get_by_label("Back to start").click();
+        harness.run_steps(120);
+        assert!(harness.state().session.is_none());
+        harness.get_by_label("Show in folder");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_shortcut_can_be_changed() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 30);
+        press(&mut harness, Modifiers::COMMAND, Key::Comma);
+        harness
+            .get_by_label("Change the shortcut, now Ctrl+F8")
+            .click();
+        harness.run_steps(60);
+        harness.get_by_label("Press the new keys, or Esc");
+        shot(&mut harness, "settings-keys");
+        press(&mut harness, Modifiers::NONE, Key::L);
+        harness.get_by_label("Letters and digits need Ctrl or Alt");
+        press(&mut harness, Modifiers::ALT, Key::L);
+        harness
+            .get_by_label("Change the shortcut, now Alt+L")
+            .click();
+        harness.run_steps(60);
+        // Esc ends only this.
+        press(&mut harness, Modifiers::NONE, Key::Escape);
+        assert!(harness.state().dialogs.is_open());
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        harness.run_steps(60);
+        assert_eq!(harness.state().saved.settings.shortcut.label(), "Alt+L");
+        press(&mut harness, Modifiers::CTRL, Key::F8);
+        press(&mut harness, Modifiers::ALT, Key::L);
+        assert_eq!(harness.state().session.as_ref().unwrap().marks.len(), 1);
     }
 
     #[test]

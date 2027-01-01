@@ -14,10 +14,11 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.38.1", features = ["persistence"] }
-jiff = "1.1.1"
+jiff = { version = "1.1.1", features = ["serde"] }
 mundy = { version = "0.2.3", default-features = false, features = ["async-io", "callback", "color-scheme", "reduced-motion"] }
 lagtective-core = { path = "../lagtective-core" }
 rfd = "0.18.0"
+ron = "0.12.3"
 serde = { version = "1.0.230", features = ["derive"] }
 
 [build-dependencies]
@@ -26,3 +27,13 @@ winresource = "0.1.34"
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "global_shortcuts"] }
+futures-channel = "0.3.34"
+futures-lite = "2.7.0"
+ksni = { version = "0.4.0", default-features = false, features = ["zruntime", "blocking"] }
+x11rb = "0.14.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

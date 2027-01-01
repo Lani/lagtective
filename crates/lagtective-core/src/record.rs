@@ -30,6 +30,10 @@ pub enum Entry {
         time: Timestamp,
         seconds: f64,
     },
+    /// The user felt lag at this moment.
+    Mark {
+        time: Timestamp,
+    },
     Stop {
         time: Timestamp,
         summary: String,
@@ -43,6 +47,7 @@ impl Entry {
             Self::Probe(probe) => probe.time,
             Self::Skipped { time, .. }
             | Self::ClockChange { time, .. }
+            | Self::Mark { time }
             | Self::Stop { time, .. } => *time,
         }
     }

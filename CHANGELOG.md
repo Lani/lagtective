@@ -2,6 +2,21 @@
 
 What is new for those who use Lagtective. The newest version comes first.
 
+## 0.3.0
+
+- **Mark lag** with a button, or with Ctrl+F8 in any program while pinging, such
+  as a game. Each mark is a flag in the graph and the log, and says what was wrong
+  in the 30 seconds before, or that the connection looked normal. The keys can be
+  changed in the settings.
+- **Game mode** closes the window and goes on pinging behind an icon in the tray,
+  which takes next to nothing from a game. Open brings the window back with
+  everything that happened.
+- **Recordings:** everything you ping is now recorded by itself and listed on the
+  start screen. Recordings are removed after 30 days unless you keep them, and a
+  setting turns this off.
+- A button and Esc go back to the start screen once the pings have stopped.
+- The command line shows marks with `--analyze`.
+
 ## 0.2.0
 
 - **Settings**, behind the gear or with Ctrl+comma: how often to ping, how long

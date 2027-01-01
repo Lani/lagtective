@@ -16,7 +16,7 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
   **apps.lani78.com/lagtective**.
 - **The repository becomes public** in step 1, once the name and the license are in.
 - **Recordings are saved by themselves** and removed after 30 days, unless kept. A
-  setting turns it off. See step 4.
+  setting turns it off.
 - **Addresses** that the app links to, so they must not change:
   `https://apps.lani78.com/lagtective/` for the website, with `releases/` below
   it for the release notes and `licenses/` for the licenses. The source is at
@@ -145,26 +145,27 @@ The core of the idea: play, press a key when it lags, and look afterwards.
 of one core, and 8 MB of memory with four targets and a log. So pinging is almost
 free, and the window is what costs. Game mode must close it, not hide it.
 
-- [ ] Try first: close the window but keep the program and the pings running, then
-      open it again. eframe seems to allow this (`run_and_return`). If it does
-      not work, record in a separate process. Goal: below 0.5% of one core and
-      30 MB while recording
-- [ ] **Game mode button:** the window closes, an icon in the tray stays with
+- [x] Try first: close the window but keep the program and the pings running, then
+      open it again. That works, but the graphics driver keeps over 100 MB. So
+      game mode is a process of its own: 0.2% of one core, and 28 MB on Windows
+      or 13 MB on Linux, of which 4 MB and 2 MB are its own
+- [x] **Game mode button:** the window closes, an icon in the tray stays with
       Open, Mark lag and Stop. Always writes to disk
-- [ ] **Shortcut** that marks the moment, everywhere, with a short sound as
+- [x] **Shortcut** that marks the moment, everywhere and whenever it pings, with a short sound as
       confirmation. Can be changed, as no key is free in every game
   - Windows: the normal system function. Nothing is injected into the game or
-    drawn over it, so anti-cheat has little reason to react. Test with a few
-    games, also ones that run as administrator
+    drawn over it, so anti-cheat has little reason to react
   - Linux: through the desktop portal on Wayland, whose support differs between
     desktops. The tray icon needs an extension on GNOME
-- [ ] **Marks in the log:** a new kind of line, `mark`. Shown as flags in the graph
+  - [ ] Test with a few games, also ones that run as administrator
+  - [ ] Test on GNOME and KDE, as only stand-ins for them were tried
+- [x] **Marks in the log:** a new kind of line, `mark`. Shown as flags in the graph
       and the log; the buttons for previous and next stop at them too
-- [ ] **An answer for each mark.** People press late, so look at the 30 seconds
+- [x] **An answer for each mark.** People press late, so look at the 30 seconds
       before: "Lag at 21:14:03: +85 ms before hop 1, 4 s earlier". Or "The
       connection looked normal", which points to the game, its server or the
       computer. Just as useful to know
-- [ ] **Recordings:** kept by themselves, listed on the start screen with date,
+- [x] **Recordings:** kept by themselves, listed on the start screen with date,
       length, marks and outages. Old ones are removed after 30 days, unless kept
 
 One ping per second can miss a hiccup of a few tenths. Consider two per second in

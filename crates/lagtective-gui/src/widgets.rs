@@ -3,7 +3,7 @@
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Id, Key, Modifiers, Painter, Pos2, Rect, Response, Role,
     Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, pos2,
-    text::{CCursor, CCursorRange},
+    text::{CCursor, CCursorRange, LayoutJob, TextWrapping},
     vec2,
 };
 
@@ -37,6 +37,21 @@ pub fn text_on_baseline(
 ) -> Rect {
     let top = pos.y - font.size * theme::ASCENT;
     painter.text(pos2(pos.x, top), Align2::LEFT_TOP, text, font, color)
+}
+
+/// Text that is cut off at `width`.
+pub fn text_within(
+    painter: &Painter,
+    pos: Pos2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+) {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
+    let galley = painter.layout_job(job);
+    painter.galley(pos, galley, color);
 }
 
 /// Text that screen readers and tests find as well. `key` tells it apart from

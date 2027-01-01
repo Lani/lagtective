@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::session::{Missing, Sample, Session, Track};
+use crate::session::{Mark, Missing, Sample, Session, Track};
 
 /// A delay has to be this much longer than usual to stand out, in ms.
 const LEAST: f32 = 5.0;
@@ -241,6 +241,11 @@ pub enum Tone {
 
 pub type Text = Vec<(String, Tone)>;
 
+/// Without the tones.
+pub fn plain(text: &Text) -> String {
+    text.iter().map(|(part, _)| part.as_str()).collect()
+}
+
 /// "between hop 1 and hop 2", or nothing if there are no routers.
 fn place(after: Option<u8>, target: &Track) -> Option<String> {
     Some(match (after, target.hop) {
@@ -254,21 +259,27 @@ fn place(after: Option<u8>, target: &Track) -> Option<String> {
 /// What happened to a ping of the track that is shown, and where. If `brief`,
 /// it only tells the main cause of a delay.
 pub fn explain(session: &Session, index: usize, brief: bool) -> Text {
-    let sample = &session.samples[index];
+    explain_ping(session, session.shown(), index, brief)
+}
+
+/// The same for any track.
+fn explain_ping(session: &Session, shown: usize, index: usize, brief: bool) -> Text {
+    let track = &session.tracks[shown];
+    let sample = &track.samples[index];
     let time = sample.sent;
     let plain = |text: &str| vec![(text.to_owned(), Tone::Plain)];
     let others = || {
         let tracks = session.tracks.iter().enumerate();
         tracks
-            .filter(|(t, track)| *t != session.shown() && track.hop.is_none())
-            .filter_map(|(_, track)| track.at(time))
+            .filter(|(t, other)| *t != shown && other.hop.is_none())
+            .filter_map(|(_, other)| other.at(time))
     };
     match &sample.result {
         Err(missing) if !missing.is_lost() => return plain(&missing.detail()),
         Err(_) => {
-            let margin = session.interval.as_secs_f64() / 2.0;
+            let margin = track.interval.as_secs_f64() / 2.0;
             if sample.insight.passed {
-                let text = format!("{} didn’t answer, but pings got past it", session.label());
+                let text = format!("{} didn’t answer, but pings got past it", track.label());
                 return plain(&text);
             }
             let text = if let Some((start, end, fault)) = session
@@ -277,7 +288,7 @@ pub fn explain(session: &Session, index: usize, brief: bool) -> Text {
             {
                 fault.text(end - start)
             } else if others().any(|s| s.result.is_ok()) {
-                format!("Only {} didn’t reply", session.label())
+                format!("Only {} didn’t reply", track.label())
             } else {
                 match lost_at(session, time) {
                     Some(place) => format!("Lost {place}"),
@@ -289,7 +300,7 @@ pub fn explain(session: &Session, index: usize, brief: bool) -> Text {
         Ok(_) => {}
     }
 
-    let mut causes: Vec<_> = way(&session.tracks, session.shown())
+    let mut causes: Vec<_> = way(&session.tracks, shown)
         .filter_map(|t| {
             let stretch = session.tracks[t].at(time)?.insight.stretch?;
             stretch.unusual.then_some((t, stretch))
@@ -313,20 +324,20 @@ pub fn explain(session: &Session, index: usize, brief: bool) -> Text {
         text.push((format!("+{:.0} ms {place}", stretch.extra), Tone::Slow));
     }
     if let [(t, _)] = causes[..]
-        && t == session.shown()
-        && session.hop.is_none()
+        && t == shown
+        && track.hop.is_none()
     {
         let slow = |s: &Sample| s.insight.stretch.is_none_or(|s| s.unusual);
         let mut others = others().peekable();
         if others.peek().is_some() && !others.any(slow) {
-            text.push((format!(", but only to {}", session.label()), Tone::Plain));
+            text.push((format!(", but only to {}", track.label()), Tone::Plain));
         }
     }
     if !text.is_empty() {
         return text;
     }
     let usual = "As usual".to_owned();
-    let passed = way(&session.tracks, session.shown()).find_map(|t| {
+    let passed = way(&session.tracks, shown).find_map(|t| {
         let sample = session.tracks[t].at(time)?;
         let router = session.tracks[t].label();
         sample.insight.passed.then(|| match sample.result {
@@ -358,6 +369,74 @@ fn lost_at(session: &Session, time: f64) -> Option<String> {
         (Some(after), None) => Some(format!("beyond hop {after}")),
         (Some(after), Some(hop)) => Some(format!("between hop {after} and hop {hop}")),
     }
+}
+
+/// People press late, so what they felt was within this many seconds.
+const LATE: f64 = 30.0;
+
+/// What a lost ping counts for, compared to a delay in ms.
+const LOSS: f32 = 1000.0;
+
+/// What was wrong shortly before a mark: the worst delay or loss of any host.
+pub fn answer(session: &Session, mark: &Mark) -> Text {
+    let quiet = |text: &str| (text.to_owned(), Tone::Quiet);
+    // With long intervals there would be no ping to look at.
+    let late = LATE.max(2.0 * session.interval.as_secs_f64());
+    let of = |track: &Track| {
+        let at = |time: f64| track.samples.partition_point(|s| s.sent <= time);
+        at(mark.at - late)..at(mark.at)
+    };
+    let hosts = (0..session.tracks.len()).filter(|t| session.tracks[*t].hop.is_none());
+    let mut tracks: Vec<_> = hosts.collect();
+    if tracks.is_empty() {
+        // A log can be about routers only.
+        tracks.push(session.shown());
+    }
+    let mut worst: Option<(f32, usize, usize)> = None;
+    for &t in &tracks {
+        let samples = &session.tracks[t].samples;
+        let range = of(&session.tracks[t]);
+        for spike in spikes(samples, range.clone()) {
+            let is_lost = |s: &&Sample| s.result.as_ref().is_err_and(Missing::is_lost);
+            let weight = if spike.lost {
+                let lost = samples[spike.first..range.end].iter().take_while(is_lost);
+                LOSS * lost.count() as f32
+            } else {
+                let insight = &samples[spike.peak].insight;
+                let cause = insight.cause.map(|cause| &session.tracks[cause]);
+                let cause = cause.and_then(|track| track.at(samples[spike.peak].sent));
+                let stretch = cause.and_then(|sample| sample.insight.stretch);
+                stretch.map_or(0.0, |stretch| stretch.extra)
+            };
+            if worst.is_none_or(|(most, ..)| weight > most) {
+                worst = Some((weight, t, spike.peak));
+            }
+        }
+    }
+    if let Some((_, t, index)) = worst {
+        let mut text = explain_ping(session, t, index, false);
+        let before = mark.at - session.tracks[t].samples[index].sent;
+        text.push(match before.round() {
+            0.0 => quiet(", at that moment"),
+            seconds => quiet(&format!(", {seconds} s earlier")),
+        });
+        return text;
+    }
+    let host = |t: &usize| &session.tracks[*t];
+    let pings = || tracks.iter().flat_map(|t| &host(t).samples[of(host(t))]);
+    let not_sent = pings().any(|s| s.result.is_err());
+    let text = if not_sent {
+        "This computer couldn’t send pings then"
+    } else if tracks.iter().any(|t| host(t).is_waiting(mark.at)) {
+        "Waiting for the last ping…"
+    } else if pings().next().is_none() {
+        "There were no pings just before"
+    } else {
+        let text = "The connection looked normal".to_owned();
+        let rest = quiet(". It may be the game, its server or this computer");
+        return vec![(text, Tone::Plain), rest];
+    };
+    vec![(text.to_owned(), Tone::Plain)]
 }
 
 /// Where the delays in a range of pings were, in full and in short. `None` if
@@ -492,6 +571,36 @@ mod tests {
             "+20 ms before hop 1 and +40 ms beyond hop 2"
         );
         assert_eq!(at(ms(8.0, 9.0, 3.0, 5.0)), "As usual");
+    }
+
+    #[test]
+    fn a_mark_gets_an_answer() {
+        let calm = [Some(7.0), Some(8.0), Some(2.0), Some(4.0)];
+        let slow = |ms: f32| calm.map(|own| own.map(|own| own + ms));
+        let answered = |last: &[[Option<f32>; 4]], at: f64| {
+            let mut session = session(last);
+            session.mark_at(at);
+            plain(&answer(&session, &session.marks[0]))
+        };
+        let normal = "The connection looked normal";
+        assert!(answered(&[calm; 5], 24.2).starts_with(normal));
+        // The worst one counts, not the last.
+        let last = [slow(85.0), calm, calm, slow(40.0), calm];
+        assert_eq!(answered(&last, 24.0), "+85 ms before hop 1, 4 s earlier");
+        assert_eq!(answered(&last, 20.1), "+85 ms before hop 1, at that moment");
+        // A loss is worse, also if only one of the hosts has it.
+        let lost = [calm[0], None, calm[2], calm[3]];
+        let text = answered(&[slow(85.0), lost, calm], 22.5);
+        assert!(
+            text.contains("8.8.8.8") && text.ends_with(", 2 s earlier"),
+            "{text}"
+        );
+        // What came later or long before has nothing to do with it.
+        assert!(answered(&[calm, slow(85.0)], 20.5).starts_with(normal));
+        let long = [&[slow(85.0)][..], &[calm; 40]].concat();
+        assert!(answered(&long, 55.0).starts_with(normal));
+        // There is always one of the two that explain nothing.
+        assert_eq!(answered(&[calm], 90.0), "There were no pings just before");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use eframe::egui::{
     StrokeKind, Ui, UiBuilder, UiKind, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 
+use crate::keys::State;
 use crate::motion::{Motion, SNAPPY, Spring};
 use crate::settings::Settings;
 use crate::theme::{self, Palette};
@@ -69,6 +70,11 @@ impl Dialogs {
         self.open
     }
 
+    /// Whether the next keys are for a new shortcut.
+    pub fn is_capturing(&self) -> bool {
+        self.open && self.page == Which::Settings && self.settings.is_capturing()
+    }
+
     /// Afterwards the focus returns to where it was, or else goes to `next`.
     pub fn open_settings(&mut self, ctx: &egui::Context, settings: &Settings, next: Option<Id>) {
         self.open = true;
@@ -96,6 +102,7 @@ impl Dialogs {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
+        shortcut: &State,
         palette: &Palette,
         motion: &Motion,
     ) -> Option<Settings> {
@@ -110,6 +117,9 @@ impl Dialogs {
             if shown <= 0.0 {
                 return None;
             }
+        }
+        if self.open && self.page == Which::Settings {
+            self.settings.capture(ctx);
         }
         let window = ctx.content_rect();
         // The first frame is invisible, and there to measure it.
@@ -143,7 +153,7 @@ impl Dialogs {
             // On its way out it is only a picture.
             area.interactable(false).show(ctx, |ui| {
                 ui.painter().rect_filled(window, 0.0, dim);
-                self.contents(ui, size, shown, palette, motion)
+                self.contents(ui, size, shown, shortcut, palette, motion)
             });
             return None;
         }
@@ -151,7 +161,9 @@ impl Dialogs {
             .area(area)
             .frame(egui::Frame::NONE)
             .backdrop_color(dim)
-            .show(ctx, |ui| self.contents(ui, size, shown, palette, motion));
+            .show(ctx, |ui| {
+                self.contents(ui, size, shown, shortcut, palette, motion)
+            });
 
         if measuring {
             // Ready to type, once it is there. The key that opened it is not
@@ -180,7 +192,11 @@ impl Dialogs {
                 return Some(settings);
             }
             // Clicking beside it must not lose what was entered.
-            (None, _) if modal.backdrop_response.clicked() && !self.settings.is_changed() => {
+            (None, _)
+                if modal.backdrop_response.clicked()
+                    && !self.settings.is_changed()
+                    && !self.settings.is_capturing() =>
+            {
                 self.close(ctx);
             }
             (None, _) => {}
@@ -193,6 +209,7 @@ impl Dialogs {
         ui: &mut Ui,
         size: egui::Vec2,
         shown: f32,
+        shortcut: &State,
         palette: &Palette,
         motion: &Motion,
     ) -> Option<Go> {
@@ -230,7 +247,7 @@ impl Dialogs {
                     vec2(size.x - 2.0 * PADDING, 0.0),
                 );
                 let (go, height) = match self.page {
-                    Which::Settings => self.settings.show(ui, area, palette, motion),
+                    Which::Settings => self.settings.show(ui, area, shortcut, palette, motion),
                     Which::About => self.about.show(ui, area, palette, motion),
                 };
                 ui.set_height(height + 2.0 * PADDING);

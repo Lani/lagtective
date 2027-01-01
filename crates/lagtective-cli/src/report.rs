@@ -22,6 +22,12 @@ pub fn analyze(path: &Path) -> Result<(), String> {
     if log.runs.is_empty() {
         say!("The log is empty");
     }
+    if !log.marks.is_empty() {
+        say!("\nMoments marked as lag: {}", log.marks.len());
+        for mark in &log.marks {
+            say!("  {}", date(*mark));
+        }
+    }
     if log.unreadable > 0 {
         say!("\n{} lines could not be read", log.unreadable);
     }
