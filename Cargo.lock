@@ -1987,7 +1987,7 @@ dependencies = [
 
 [[package]]
 name = "lagtective-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "lagtective-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "csv",
  "jiff",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "lagtective-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ashpd",
  "eframe",
