@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
-use lagtective_core::{Comparison, Group, Run, Stats, Target, format_span};
+use lagtective_core::{Comparison, Group, Judge, Log, Run, Stats, Target, format_span};
 
 use crate::{in_file, local, ms, reason_skipped};
 
@@ -28,10 +28,35 @@ pub fn analyze(path: &Path) -> Result<(), String> {
             say!("  {}", date(*mark));
         }
     }
+    print_verdict(&log);
     if log.unreadable > 0 {
         say!("\n{} lines could not be read", log.unreadable);
     }
     Ok(())
+}
+
+/// Where the trouble is, in the same words as in the app.
+pub fn print_verdict(log: &Log) {
+    if log.runs.iter().all(|run| run.probes.is_empty()) {
+        return;
+    }
+    let verdict = Judge::read(log);
+    say!("\nVerdict: {}", verdict.headline(false));
+    say!("  {}", verdict.reason(false));
+    let too_few = || "too few pings".to_owned();
+    let rows = verdict.rows().into_iter();
+    let mut lines: Vec<_> = rows.map(|(name, f)| (name, f.text())).collect();
+    let lost = verdict.loss_text().unwrap_or_else(too_few);
+    lines.push(("Lost pings".to_owned(), lost));
+    let jitter = verdict.jitter_text();
+    lines.push(("Jitter".to_owned(), jitter.unwrap_or_else(too_few)));
+    let link = verdict.link.map(|link| link.to_string());
+    let link = link.unwrap_or("not recorded".to_owned());
+    lines.push(("Connection".to_owned(), link));
+    let width = lines.iter().map(|(name, _)| name.chars().count()).max();
+    for (name, text) in &lines {
+        say!("  {name:width$}  {text}", width = width.unwrap_or(0));
+    }
 }
 
 fn print_run(run: &Run) {

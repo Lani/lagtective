@@ -31,7 +31,7 @@ The Rust version is pinned in `rust-toolchain.toml`, which both rustup and
 Set `LAGTECTIVE_DATA` to a folder to try something without touching your own
 settings and recordings.
 
-Game mode is another process of the same program, see
+"Run in background" starts another process of the same program, see
 [How it fits together](PRD.md#how-it-fits-together). Without a tray it can be tried
 with `lagtective --tray`, which says `ready` or what is missing, and then waits for
 a line on its standard input.
@@ -46,6 +46,13 @@ cargo run -p lagtective-cli -- -c 3 1.1.1.1
 Your group must be within the range in `net.ipv4.ping_group_range`
 (check with `sysctl net.ipv4.ping_group_range`). Running the app also needs what
 [the README lists for Linux](README.md#what-linux-needs).
+
+If the tests of the app crash in a graphics driver under WSL, use the one that draws
+without a graphics card:
+
+```bash
+export WGPU_BACKEND=vulkan VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+```
 
 ### Windows (PowerShell)
 
@@ -76,9 +83,7 @@ a draft release. Nothing is offered for download until the draft is published.
 
 1. Set `version` in `Cargo.toml`, and build once so that `Cargo.lock` follows.
    Write the section `## <version>` in `CHANGELOG.md`, for users: it becomes the
-   text of the release. Get both into `main`. The [website](#website) goes live
-   when it changes on `main`, so merge text about new features just before the
-   release.
+   text of the release. Get both into `main`.
 2. Tag a commit that has passed CI, as the release runs the tests but not the
    format check, Clippy or `cargo deny`:
 
@@ -97,8 +102,8 @@ a draft release. Nothing is offered for download until the draft is published.
 4. Look at the draft under
    [Releases](https://github.com/Lani/lagtective/releases): download the files,
    check them against `SHA256SUMS` and start the programs. Then publish it.
-5. Publishing builds the website again, with the new downloads, release notes and
-   licenses.
+5. Publishing the release also publishes the [website](#website) as it is at the tag,
+   with the new downloads, release notes and licenses.
 
 If something is wrong before publishing, delete the draft, if there is one, and
 the tag. Then fix it on `main` and tag again:
@@ -132,15 +137,41 @@ a release. What it makes is not in git.
 ### Publish
 
 `.github/workflows/site.yml` builds the website for pull requests, and publishes it
-when a change gets to `main` and when a release is published. To publish it by
-hand, start the workflow "Website" on `main`.
+with each release. A change that gets to `main` waits for the next release, so text
+about a new feature can be merged together with the feature.
+
+To publish a correction without a release:
+
+- **If `main` has nothing new since the release**, merge the correction and publish
+  `main`, here or with the button "Run workflow" under Actions > Website:
+
+  ```bash
+  gh workflow run site.yml
+  ```
+
+- **If `main` is ahead**, it says that `CHANGELOG.md` has a version that is not
+  released, and publishes nothing. Put the correction on a branch from the release,
+  and publish that:
+
+  ```bash
+  git switch -c site-fix v0.2.0
+  # correct and commit
+  git push origin site-fix
+  gh workflow run site.yml -f from=site-fix
+  ```
+
+  Get the same correction into `main` too, or the next release undoes it:
+  `git cherry-pick site-fix` on a branch for `main`.
+
+The check only sees what `CHANGELOG.md` says, so add a new feature there in the same
+change.
 
 Under Settings > Pages of this repository, the source has to be "GitHub Actions".
 The domain is set in `lani.github.io`, so leave it empty here.
 
 ### Change it
 
-- The text is in `site/content`, as Markdown. Describe only what is released. The
+- The text is in `site/content`, as Markdown. Change it together with the app. The
   release notes come from `CHANGELOG.md`; a version shows up once it is released.
 - The app links to `/lagtective/`, `/lagtective/releases/` and
   `/lagtective/licenses/`, so these addresses must stay.
@@ -151,5 +182,5 @@ The domain is set in `lani.github.io`, so leave it empty here.
   the pages forbid it (`Content-Security-Policy` in `templates/base.html`).
 - The font is `GoogleSansFlex-tabular.ttf` of the app, compressed. After a change to it:
   `fonttools ttLib.woff2 compress`.
-- `site/pictures/make.sh` makes the pictures and the film again, from the real app
+- `site/pictures/make.sh` makes the pictures, the film and the picture of the README again, from the real app
   with invented pings. Do that when the app looks different, after a release.

@@ -1,8 +1,8 @@
 diff --git a/crates/lagtective-gui/src/app.rs b/crates/lagtective-gui/src/app.rs
-index b27a457..1308831 100644
+index f09617f..7b47635 100644
 --- a/crates/lagtective-gui/src/app.rs
 +++ b/crates/lagtective-gui/src/app.rs
-@@ -1867,4 +1867,318 @@ mod tests {
+@@ -2395,4 +2395,336 @@ mod tests {
          assert!(harness.state().problem.is_some());
          shot(&mut harness, "problem");
      }
@@ -307,10 +307,28 @@ index b27a457..1308831 100644
 +                save(&mut harness, kind);
 +            }
 +
++            // Pressed some seconds after a spike, as people do.
++            let mut harness = new([1120.0, 720.0], Some(film_results()), 58.0);
++            harness.state_mut().session.as_mut().unwrap().mark_at(52.0);
++            harness.run_steps(30);
++            press(&mut harness, Modifiers::SHIFT, Key::ArrowLeft);
++            harness.run_steps(60);
++            assert_eq!(harness.state().pointed_mark, Some(0));
++            save(&mut harness, "mark");
++
 +            let mut harness = new([1120.0, 720.0], Some(film_results()), 58.0);
 +            harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
 +            harness.run_steps(90);
 +            save(&mut harness, "settings");
++
++            let mut harness = new([1120.0, 720.0], Some(film_results()), 58.0);
++            let session = harness.state_mut().session.as_mut().unwrap();
++            session.set_folder(Some(std::path::Path::new(&folder)));
++            session.record_now();
++            open_log_tab(&mut harness);
++            harness.hover_at(pos2(600.0, 744.0));
++            harness.run_steps(90);
++            save(&mut harness, "recording");
 +
 +            let path = evening_log(name);
 +            let opened = Session::open(&path);
@@ -322,10 +340,10 @@ index b27a457..1308831 100644
 +    }
  }
 diff --git a/crates/lagtective-gui/src/graph.rs b/crates/lagtective-gui/src/graph.rs
-index 1e567b6..1bdd05a 100644
+index 09f2cd1..a46d797 100644
 --- a/crates/lagtective-gui/src/graph.rs
 +++ b/crates/lagtective-gui/src/graph.rs
-@@ -127,6 +127,12 @@ impl View {
+@@ -154,6 +154,12 @@ impl View {
      }
  }
  
@@ -338,7 +356,7 @@ index 1e567b6..1bdd05a 100644
  impl Graph {
      /// A new session starts at the live end but keeps the chosen span.
      pub fn restart(&mut self) {
-@@ -347,6 +353,8 @@ impl Graph {
+@@ -394,6 +400,8 @@ impl Graph {
              self.ignore_pointer = false;
          }
          let hovered = hovered.filter(|_| !self.ignore_pointer);
@@ -348,10 +366,10 @@ index 1e567b6..1bdd05a 100644
              && let Some(sample) = hovered.and_then(|i| samples.get(i))
          {
 diff --git a/crates/lagtective-gui/src/session.rs b/crates/lagtective-gui/src/session.rs
-index db1f3f4..682c79f 100644
+index 316aa87..3058f6a 100644
 --- a/crates/lagtective-gui/src/session.rs
 +++ b/crates/lagtective-gui/src/session.rs
-@@ -1521,3 +1521,81 @@ mod tests {
+@@ -2166,3 +2166,92 @@ mod tests {
          assert!(session.as_text().contains("1 sent, 1 received, 0.0% lost"));
      }
  }
@@ -382,6 +400,8 @@ index db1f3f4..682c79f 100644
 +        session.messages = Some(rx);
 +        session.phase = Phase::Running;
 +        session.tracks = results.iter().map(|r| Track::of(&r.0, interval)).collect();
++        let targets: Vec<_> = results.iter().map(|r| r.0.clone()).collect();
++        lock(&session.archive).add_targets(&targets);
 +        let count = results.len();
 +        let film = Self {
 +            results,
@@ -423,9 +443,18 @@ index db1f3f4..682c79f 100644
 +                    None => lagtective_core::Outcome::TimedOut,
 +                });
 +                self.stats[i].record(&result);
-+                let result = read(&ProbeResult::from(&result));
++                let result = ProbeResult::from(&result);
++                let time = session.clock(self.done[i] as f64).timestamp();
 +                self.done[i] += 1;
 +                let seq = self.done[i] as u64;
++                // For the verdict.
++                let probe = lagtective_core::Probe {
++                    seq,
++                    time,
++                    result: result.clone(),
++                };
++                lock(&session.archive).add(i, vec![Entry::Probe(probe)]);
++                let result = read(&result);
 +                _ = self
 +                    .tx
 +                    .send(Message::Done(i, seq, result, self.stats[i].clone()));

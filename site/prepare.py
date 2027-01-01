@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Collects what the website shows but does not keep a copy of: the releases on
 GitHub with their release notes, the licenses in the newest download, and the
-drawings of the app. Needs gh."""
+drawings of the app. Needs gh.
+
+With --publish it stops if the website is not that of the newest release."""
 
 import hashlib
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -76,8 +79,20 @@ def releases():
     raw = json.loads(gh("api", f"repos/{REPOSITORY}/releases?per_page=100"))
     raw = [r for r in raw if not r["draft"] and not r["prerelease"]]
     raw.sort(key=lambda r: r["published_at"], reverse=True)
+    if "--publish" in sys.argv[1:]:
+        check_released(raw[0]["tag_name"].removeprefix("v"))
     known = notes()
     return [release(r, known) for r in raw]
+
+
+def check_released(newest):
+    """Text about a version that nobody can download must not go live."""
+    version = next(iter(notes()))
+    if version != newest:
+        raise SystemExit(
+            f"CHANGELOG.md starts with {version}, but the newest release is {newest}. To "
+            f"correct the website before {version} is released, make a branch from "
+            f"v{newest} and publish that. See DEVELOPMENT.md.")
 
 
 def licenses(newest):

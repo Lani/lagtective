@@ -13,18 +13,24 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 mod analysis;
+mod conditions;
 mod engine;
 mod input;
 mod logfile;
 mod path;
 mod record;
 mod stats;
+mod verdict;
 pub use analysis::{Comparison, Group, Log, Outage, Run, SharedOutage, format_span, is_gap};
+pub use conditions::{Conditions, Link, watch_during};
 pub use input::{common_hosts, parse_count, parse_seconds, parse_size, parse_ttl};
 pub use logfile::{LogFile, read_entries, read_log};
 pub use path::find_path;
 pub use record::{Entry, Probe, ProbeResult, Recorder, Start};
 pub use stats::Stats;
+pub use verdict::{
+    Conclusion, Finding, Judge, Kind, NOTICEABLE, Steadiness, Stretch, Sure, Verdict,
+};
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]

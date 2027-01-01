@@ -35,7 +35,11 @@ It needs:
     mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers libX11-xcb libXcursor libXi
   ```
 
-- For the file dialogs, a desktop portal, which most desktops have.
+- For the file dialogs, and the keys to mark lag on Wayland, a desktop portal, which most
+  desktops have.
+- To [run in the background](@/manual/while-you-play.md#background), a desktop with tray icons. GNOME needs the extension
+  [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
+- For the sound of a mark, `pw-play`, `paplay` or `aplay`. Most desktops have one.
 - Permission to ping without root, which most distributions give. If it says that
   it is not allowed to open an ICMP socket, this allows it for everyone:
 

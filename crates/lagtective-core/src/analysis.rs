@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
+use crate::conditions::Conditions;
 use crate::record::{Entry, Probe, ProbeResult, Start};
 use crate::{Config, Outcome, Stats, Target};
 
@@ -16,6 +17,9 @@ pub struct Log {
     pub runs: Vec<Run>,
     /// When the user felt lag.
     pub marks: Vec<Timestamp>,
+    /// What the connection of this computer was like. Each holds until the
+    /// next one.
+    pub conditions: Vec<(Timestamp, Conditions)>,
     /// Lines that could not be read.
     pub unreadable: usize,
 }
@@ -59,6 +63,10 @@ impl Log {
                 self.marks.push(time);
                 return;
             }
+            Entry::Conditions { time, conditions } => {
+                self.conditions.push((time, conditions));
+                return;
+            }
             entry => entry,
         };
         let known = self.runs.iter().rposition(|r| r.start.target == *target);
@@ -80,7 +88,7 @@ impl Log {
             Entry::Skipped { probes, .. } => run.skipped += probes,
             Entry::ClockChange { .. } => run.clock_changes += 1,
             Entry::Stop { time, .. } => run.ended = Some(time),
-            Entry::Start(_) | Entry::Mark { .. } => {}
+            Entry::Start(_) | Entry::Mark { .. } | Entry::Conditions { .. } => {}
         }
     }
 }

@@ -13,6 +13,9 @@ the way that happened.
 - [First start](@/manual/first-start.md): what to type, and what you see
 - [Graph and rows](@/manual/reading.md): what the colours mean, and how to tell where a
   delay came from
+- [The verdict](@/manual/verdict.md): where the trouble is, how sure that is, and what good
+  jitter is
+- [While you play](@/manual/while-you-play.md): running in the background, marking lag with a key, and recordings
 - [Settings](@/manual/settings.md): how often to ping, and the rest
 - [Logs](@/manual/logs.md): save the pings, and look at them later
 - [Command line](@/manual/command-line.md): the same without a window
@@ -21,7 +24,8 @@ the way that happened.
 
 A **ping** is a small message that a computer answers right away. The time until
 the answer is back is the **latency**, in milliseconds (ms). Lag in a game is a
-high latency, one that jumps up and down, or lost pings.
+high latency, one that jumps up and down, or lost pings. How much it jumps is the
+[jitter](@/manual/verdict.md#jitter).
 
 A **host** is a computer on the internet, given by its name or address.
 

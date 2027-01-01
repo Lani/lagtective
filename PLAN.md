@@ -16,7 +16,7 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
   **apps.lani78.com/lagtective**.
 - **The repository becomes public** in step 1, once the name and the license are in.
 - **Recordings are saved by themselves** and removed after 30 days, unless kept. A
-  setting turns it off.
+  setting turns it off, and another one chooses the folder.
 - **Addresses** that the app links to, so they must not change:
   `https://apps.lani78.com/lagtective/` for the website, with `releases/` below
   it for the release notes and `licenses/` for the licenses. The source is at
@@ -85,12 +85,12 @@ On GitHub Pages, which is
       with the app:
   - [x] Landing page: what it answers in one sentence, a moving picture of the
         app, and one button that offers the download for the visitor's system
-  - [ ] Features, each with a picture: where the lag is (done), game mode, the
-        report
+  - [ ] Features, each with a picture: where the lag is, the verdict and running
+        in the background (done), the report
   - [x] Downloads, with checksums and older versions, taken from the releases
   - [x] Release notes, made from `CHANGELOG.md`, so they are written once
-  - [ ] Manual: first start, reading the graph and the rows, logs, the command
-        line, settings (done); game mode
+  - [x] Manual: first start, reading the graph and the rows, logs, the command
+        line, settings, the verdict, running in the background
   - [ ] Knowledge base, one question per page, as people search for them: "Is it
         my Wi-Fi or my provider?", "What is a hop?", "How sure is the result?",
         "How do I complain to my provider?", "Which host is near my game?"
@@ -100,13 +100,13 @@ On GitHub Pages, which is
 - [x] At the bottom of every page: "Made with Claude & (sign of the horns)", with the
       links described under About below
 - [x] Built from Markdown with [Zola](https://www.getzola.org), one program
-      without dependencies, and published by a workflow on every change
+      without dependencies, and published by a workflow with each release
 - [x] Look: colours and font of the app, light and dark, readable on a phone and
       without JavaScript
 
 The rest grows with the app: a feature is finished when the manual describes it.
-The website is only about what is released, so merge a page about a new feature
-when the release is due.
+The website goes live with each release, so a page about a new feature is merged
+together with it.
 
 ## Step 3: Easier to start, settings and about (M)
 
@@ -120,7 +120,7 @@ when the release is due.
 - [x] **Settings**, the first dialog, behind a gear next to the theme switch:
   - Interval, timeout, packet size, TTL, IPv4 or IPv6, stop after a number of
     pings, and whether to look for routers, as in the command line
-  - Later also the shortcut, game mode and where recordings are kept
+  - Later also the shortcut, and whether and where recordings are kept
   - Changes apply to the next start. One button restores the defaults
 - [x] **About**, opened from the settings: icon, version, links to the website, the
       source, the release notes and the licenses, and the "Apps by Lani" logo.
@@ -137,19 +137,19 @@ when the release is due.
 - [x] The app assumes one ping per second in a few places, such as what counts as
       a recent outage. Take the interval from the session there
 
-## Step 4: Game mode and "I had lag now" (L)
+## Step 4: Run in background and "I had lag now" (L)
 
 The core of the idea: play, press a key when it lags, and look afterwards.
 
 **Cost.** The command-line tool used 0.08 s of processor time in 40 seconds, 0.2%
 of one core, and 8 MB of memory with four targets and a log. So pinging is almost
-free, and the window is what costs. Game mode must close it, not hide it.
+free, and the window is what costs. Running in the background must close it, not hide it.
 
 - [x] Try first: close the window but keep the program and the pings running, then
       open it again. That works, but the graphics driver keeps over 100 MB. So
-      game mode is a process of its own: 0.2% of one core, and 28 MB on Windows
+      it is a process of its own then: 0.2% of one core, and 28 MB on Windows
       or 13 MB on Linux, of which 4 MB and 2 MB are its own
-- [x] **Game mode button:** the window closes, an icon in the tray stays with
+- [x] **Run in background,** a button (called "Game mode" at first): the window closes, an icon in the tray stays with
       Open, Mark lag and Stop. Always writes to disk
 - [x] **Shortcut** that marks the moment, everywhere and whenever it pings, with a short sound as
       confirmation. Can be changed, as no key is free in every game
@@ -166,12 +166,18 @@ free, and the window is what costs. Game mode must close it, not hide it.
       connection looked normal", which points to the game, its server or the
       computer. Just as useful to know
 - [x] **Recordings:** kept by themselves, listed on the start screen with date,
-      length, marks and outages. Old ones are removed after 30 days, unless kept
+      length, marks and outages. Old ones are removed after 30 days, unless kept.
+      A button on the log stops and starts them, another shows the file, and a
+      setting chooses the folder
 
 One ping per second can miss a hiccup of a few tenths. Consider two per second in
-game mode, after checking that routers do not start to ignore them.
+the background, after checking that routers do not start to ignore them.
 
 ## Step 5: A report for the provider (M)
+
+Comes after the first half of step 6, as the report needs the verdict: its first
+page is the conclusion. Before it, also do "Look for a new route" and "Choose the
+hops" of step 6, which the evidence depends on.
 
 - [ ] One button that makes a PDF, plus the CSV log for those who want to check it.
       PDF opens everywhere and can be attached to a support case; HTML files are
@@ -194,8 +200,9 @@ game mode, after checking that routers do not start to ignore them.
 What [PingPlotter](https://www.pingplotter.com/products/) and similar tools have,
 and what home users would gain most from:
 
-- [ ] **Wi-Fi or cable, and signal strength** over time. Wi-Fi is a common cause
-      at home, and "before hop 1" alone does not tell people that
+- [x] **Wi-Fi or cable, and signal strength** over time. Wi-Fi is a common cause
+      at home, and "before hop 1" alone does not tell people that. It is in the
+      verdict and the log; there is no graph of it yet
 - [ ] **Choose the hops to watch.** The app picks the nearest routers, up to the
       provider's first one. That stays the default, as it suits most people. But
       "beyond hop 2" covers all the rest of the way, and a router further on can
@@ -212,19 +219,21 @@ and what home users would gain most from:
     router on the way to 1.1.1.1 says nothing about 8.8.8.8. Today all hosts are
     assumed to share the watched routers, which only holds close to home
   - The log says when a hop was added or removed. At most 8 rows, as now
-- [ ] **Say how sure it is.** A spike that all targets behind a point show at the
+- [x] **Say how sure it is.** A spike that all targets behind a point show at the
       same moment is almost certain; one that a single ping shows is a guess. The
       text could say "probably", and a verdict should count only the certain ones
 - [ ] **Reach routers that ignore pings** by sending pings to the host that expire
       at that router, as traceroute does. They also take the same way as pings to
       the host. Try beside today's method, and compare
-- [ ] **Your own traffic** as a quiet line below the graph, read from the network
-      card. Shows when lag comes from a download on this computer that fills the
-      line. It cannot see other devices in the home
-- [ ] **A plain verdict** for a recording: your home network, your provider, or
-      beyond. Only say "your router" if the system's own settings confirm it
+- [x] **Your own traffic**, read from the network card. Shows when lag comes from
+      a download on this computer that fills the line. It cannot see other devices
+      in the home. It is in the log and in what the verdict says
+- [ ] Show that traffic as a quiet line below the graph
+- [x] **A plain verdict**, live and for a log: your home network, the line to your
+      provider, or beyond. Only say "your own network" if the system's own settings
+      confirm it
 - [ ] **Names of the networks** on the way, such as "Telia", from reverse lookups
-- [ ] **Jitter** as a figure. Games suffer from uneven latency, not only from high
+- [x] **Jitter** as a figure, with a word and a colour for how good it is. Games suffer from uneven latency, not only from high
 - [ ] **Look for a new route** during long recordings, and mark when it changes
 - [ ] **Test under load:** latency while the line is full, to find
       [bufferbloat](https://en.wikipedia.org/wiki/Bufferbloat). Needs a server to
@@ -257,7 +266,7 @@ one a game uses. Documentation should say how to find a nearby host instead.
 ## Step 8: Sounds (S)
 
 Hear it without looking away from the game. Builds on the settings (step 3) and
-game mode (step 4).
+running in the background (step 4).
 
 - [ ] **Slow ping:** a sound when a ping takes longer than a number of
       milliseconds that the user sets. Off until turned on
@@ -270,7 +279,7 @@ game mode (step 4).
       (step 4). It must be easy to tell from the slow ping
 - [ ] **Configurable** in the settings, each sound by itself: on or off, a few
       built-in sounds or a file of your own, the volume, and a button to hear it
-- [ ] Work in game mode, with the window closed, without taking the focus from
+- [ ] Work in the background, with the window closed, without taking the focus from
       the game. Check that they can be heard over one, and that they fit within
       the cost goals of step 4
 - [ ] Make the built-in sounds for the app, or take ones whose license allows it.
@@ -283,7 +292,7 @@ game mode (step 4).
 - [ ] Templates for bug reports and a short `CONTRIBUTING.md`
 - [ ] Measure and lower what the window costs: PRD lists 15% of a core and 320 MB
 - [ ] A list of the outages in the app, as the command line has
-- [ ] Tips for each verdict: "before hop 1" → try a cable, move closer
+- [x] Tips for each verdict: "before hop 1" on Wi-Fi → try a cable
 
 ## Not planned
 

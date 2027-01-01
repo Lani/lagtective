@@ -439,90 +439,25 @@ pub fn answer(session: &Session, mark: &Mark) -> Text {
     vec![(text.to_owned(), Tone::Plain)]
 }
 
-/// Where the delays in a range of pings were, in full and in short. `None` if
-/// there are none.
-pub fn summarize(session: &Session, range: Range<usize>) -> Option<(String, String)> {
-    let spikes = spikes(&session.samples, range);
-    let mut places: Vec<(usize, Option<u8>, String, usize)> = Vec::new();
-    let mut count = 0;
-    for spike in spikes.iter().filter(|s| !s.lost) {
-        count += 1;
-        let peak = &session.samples[spike.peak];
-        let Some(t) = peak.insight.cause else {
-            continue;
-        };
-        let track = &session.tracks[t];
-        let stretch = track.at(peak.sent).and_then(|s| s.insight.stretch);
-        let Some(stretch) = stretch else { continue };
-        let Some(place) = place(stretch.after, track) else {
-            continue;
-        };
-        match places.iter_mut().find(|p| p.2 == place) {
-            Some(known) => known.3 += 1,
-            None => places.push((t, track.hop, place, 1)),
-        }
-    }
-    let spikes = match count {
-        0 => return None,
-        1 => "1 spike in view".to_owned(),
-        n => format!("{n} spikes in view"),
-    };
-    // From near to far.
-    places.sort_by_key(|(_, hop, ..)| (hop.is_none(), *hop));
-    let most = places.iter().max_by_key(|p| p.3);
-    Some(match (&places[..], most) {
-        ([], _) | (_, None) => (spikes.clone(), spikes),
-        ([(_, _, place, _)], _) => {
-            let all = if count > 1 { "all " } else { "" };
-            let text = format!("{spikes}, {all}{place}");
-            (text.clone(), text)
-        }
-        (_, Some((_, _, place, most))) => {
-            let each: Vec<_> = places.iter().map(|p| format!("{} {}", p.3, p.2)).collect();
-            let short = if most * 2 > count {
-                format!("{spikes}, mostly {place}")
-            } else {
-                format!("{spikes} in different places")
-            };
-            (format!("{spikes}: {}", each.join(", ")), short)
-        }
-    })
-}
-
-/// What stands out between two moments, in full and in short: the last outage
-/// and the delays. `None` if nothing does.
-pub fn overview(
-    session: &Session,
-    range: Range<usize>,
-    (from, to): (f64, f64),
-) -> Option<(Text, Text)> {
-    let describe = |start: f64, text: String| {
-        let time = session.clock(start).strftime("%H:%M:%S");
-        vec![(format!("{time} · "), Tone::Quiet), (text, Tone::Plain)]
-    };
+/// The last outage between two moments, if there was any.
+pub fn last_outage(session: &Session, (from, to): (f64, f64)) -> Option<Text> {
     let mut faults = session.faults();
     // It takes a few seconds to be sure that no late reply will come.
     let unplaced = session.recent_outage().filter(|(start, end)| {
         !faults.any(|(a, b, fault)| fault.shared && a <= *end && b >= *start)
     });
-    let outage = match unplaced {
-        Some((start, _)) => Some(describe(start, "Outage, finding out where…".to_owned())),
+    let (start, text) = match unplaced {
+        Some((start, _)) => (start, "Outage, finding out where…".to_owned()),
         None => session
             .faults()
             .rfind(|(a, b, _)| *a <= to && *b >= from)
-            .map(|(start, end, fault)| describe(start, fault.text(end - start))),
+            .map(|(start, end, fault)| (start, fault.text(end - start)))?,
     };
-    let quiet = |text: String| vec![(text, Tone::Quiet)];
-    match (outage, summarize(session, range)) {
-        (None, None) => None,
-        (Some(outage), None) => Some((outage.clone(), outage)),
-        (None, Some((full, short))) => Some((quiet(full), quiet(short))),
-        (Some(outage), Some((_, short))) => {
-            let mut full = outage.clone();
-            full.push((format!(" · {short}"), Tone::Quiet));
-            Some((full, outage))
-        }
-    }
+    let time = session.clock(start).strftime("%H:%M:%S");
+    Some(vec![
+        (format!("{time} · "), Tone::Quiet),
+        (text, Tone::Plain),
+    ])
 }
 
 #[cfg(test)]
@@ -742,7 +677,7 @@ mod tests {
             lost,
         ]);
         let all = 0..session.samples.len();
-        let found: Vec<_> = spikes(&session.samples, all.clone())
+        let found: Vec<_> = spikes(&session.samples, all)
             .iter()
             .map(|s| (s.first, s.peak, s.lost))
             .collect();
@@ -755,9 +690,5 @@ mod tests {
                 (27, 27, true)
             ]
         );
-        let (full, short) = summarize(&session, all).unwrap();
-        assert_eq!(full, "3 spikes in view: 1 before hop 1, 2 beyond hop 2");
-        assert_eq!(short, "3 spikes in view, mostly beyond hop 2");
-        assert!(summarize(&session, 0..20).is_none());
     }
 }

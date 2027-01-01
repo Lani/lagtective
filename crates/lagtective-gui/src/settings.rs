@@ -1,5 +1,8 @@
 //! What can be set, and the dialog for it.
 
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -10,11 +13,12 @@ use lagtective_core::{Config, Family, parse_count, parse_seconds, parse_size, pa
 use serde::{Deserialize, Serialize};
 
 use crate::dialog::{Go, buttons, heading};
+use crate::icons;
 use crate::keys::{Shortcut, State};
 use crate::motion::Motion;
-use crate::recordings::DAYS;
+use crate::recordings::{self, DAYS};
 use crate::theme::{self, Palette};
-use crate::widgets::{Field, Kind, Segment, Segmented, TextButton, label};
+use crate::widgets::{Field, IconButton, Kind, Segment, Segmented, Surface, TextButton, label};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum IpVersion {
@@ -43,6 +47,8 @@ pub struct Settings {
     pub shortcut: Shortcut,
     /// Record by itself what is pinged.
     pub record: bool,
+    /// For the recordings, if not the one of the app.
+    pub folder: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -58,6 +64,7 @@ impl Default for Settings {
             routers: true,
             shortcut: Shortcut::default(),
             record: true,
+            folder: None,
         }
     }
 }
@@ -106,6 +113,7 @@ struct Draft {
     routers: bool,
     shortcut: Shortcut,
     record: bool,
+    folder: Option<PathBuf>,
 }
 
 const INTERVAL: usize = 0;
@@ -138,6 +146,7 @@ impl Draft {
             routers: settings.routers,
             shortcut: settings.shortcut,
             record: settings.record,
+            folder: settings.folder.clone(),
         }
     }
 
@@ -171,6 +180,7 @@ impl Draft {
             routers: self.routers,
             shortcut: self.shortcut,
             record: self.record,
+            folder: self.folder.clone(),
         })
     }
 }
@@ -188,6 +198,10 @@ pub struct Page {
     ip: Segmented,
     routers: Segmented,
     record: Segmented,
+    folder: TextButton,
+    own_folder: IconButton,
+    /// What the user picks in the dialog of the system.
+    choosing: Option<Receiver<Option<PathBuf>>>,
     shortcut: TextButton,
     /// Waiting for the keys of a new shortcut, and what was wrong with the last
     /// ones.
@@ -210,6 +224,9 @@ impl Page {
             ip: Segmented::default(),
             routers: Segmented::default(),
             record: Segmented::default(),
+            folder: TextButton::default(),
+            own_folder: IconButton::default(),
+            choosing: None,
             shortcut: TextButton::default(),
             capturing: None,
             defaults: TextButton::default(),
@@ -303,7 +320,9 @@ impl Page {
             let font = theme::text(12.5);
             // What does not fit is told by pointing at it.
             let room = row.width() - width - 10.0;
-            hint_within(ui, name, at, hint, font, color, room);
+            if !hint.is_empty() {
+                hint_within(ui, name, at, hint, font, color, room, hint);
+            }
             let size = vec2(width, 36.0);
             Rect::from_min_size(pos2(row.right() - width, middle - size.y / 2.0), size)
         };
@@ -402,6 +421,62 @@ impl Page {
             self.draft.record = i == 0;
         }
 
+        if let Some(chosen) = self.choosing.as_ref().map(Receiver::try_recv)
+            && chosen != Err(TryRecvError::Empty)
+        {
+            self.choosing = None;
+            // The settings are text, so a name that is not cannot be saved.
+            let chosen = chosen.ok().flatten().filter(|dir| dir.to_str().is_some());
+            if let Some(dir) = chosen {
+                self.draft.folder = Some(recordings::dir_in(dir));
+            }
+        }
+        let place = row(ui, "Folder for recordings", "", false, 124.0);
+        let mut room = area.width() - 124.0 - 10.0;
+        if self.draft.folder.is_some() {
+            let size = vec2(IconButton::SIZE, IconButton::SIZE);
+            let center = place.left_center() - vec2(8.0 + size.x / 2.0, 0.0);
+            let own = Rect::from_center_size(center, size);
+            room -= size.x + 8.0;
+            let (label, on) = ("Use the app’s own folder", Surface::Hover);
+            if self
+                .own_folder
+                .show(ui, own, label, on, 1.0, palette, motion, icons::cross)
+                .on_hover_text(label)
+                .clicked()
+            {
+                self.draft.folder = None;
+            }
+        }
+        let at = pos2(area.left(), place.center().y);
+        let font = theme::text(12.5);
+        match &self.draft.folder {
+            Some(dir) => {
+                let path = dir.display().to_string();
+                // As it was chosen, and its end tells more than its start.
+                let chosen = dir.parent().unwrap_or(dir).display().to_string();
+                let short = end_within(ui, &chosen, &font, room);
+                hint_within(ui, "folder", at, &short, font, palette.muted, room, &path);
+            }
+            None => {
+                let (text, path) = ("In the app’s own folder", recordings::dir());
+                let path = path.map_or(String::new(), |dir| dir.display().to_string());
+                hint_within(ui, "folder", at, text, font, palette.muted, room, &path);
+            }
+        }
+        let label = "Change…";
+        let button = self
+            .folder
+            .show(ui, place, "folder", label, 1.0, palette, motion)
+            .on_hover_text(
+                "They go to “Lagtective recordings” in the folder you choose. \
+                 Earlier ones stay where they are, and are no longer listed",
+            );
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Change the folder"));
+        if button.clicked() && self.choosing.is_none() {
+            self.choosing = Some(choose_folder(ui.ctx(), self.draft.folder.clone()));
+        }
+
         let line = Rect::from_min_size(pos2(area.left(), y + 16.0), vec2(area.width(), 38.0));
         let width = TextButton::width(ui, "Restore defaults");
         let place = line.with_max_x(line.left() + width);
@@ -444,7 +519,41 @@ impl Page {
     }
 }
 
-/// A label that is cut off at `room`.
+/// Ask for a folder with the dialog of the system, which takes its time.
+fn choose_folder(ctx: &egui::Context, now: Option<PathBuf>) -> Receiver<Option<PathBuf>> {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    thread::spawn(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("Folder for recordings");
+        if let Some(dir) = now.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        _ = tx.send(dialog.pick_folder());
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// As much of the end of it as there is room for.
+fn end_within(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String {
+    let fits = |text: &str| {
+        let text = text.to_owned();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), egui::Color32::WHITE);
+        galley.size().x <= room
+    };
+    if fits(text) {
+        return text.to_owned();
+    }
+    let mut starts = text.char_indices().skip(1).map(|(i, _)| i);
+    let short = starts.find_map(|i| Some(format!("…{}", &text[i..])).filter(|t| fits(t)));
+    short.unwrap_or_default()
+}
+
+/// A label that is cut off at `room`. Pointing at it tells the `whole`, if that
+/// is more.
+#[expect(clippy::too_many_arguments)]
 fn hint_within(
     ui: &Ui,
     key: &str,
@@ -453,6 +562,7 @@ fn hint_within(
     font: egui::FontId,
     color: egui::Color32,
     room: f32,
+    whole: &str,
 ) {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping::truncate_at_width(room);
@@ -461,8 +571,8 @@ fn hint_within(
     let place = Rect::from_min_size(at, galley.size());
     let response = ui.interact(place, id, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    if galley.elided {
-        response.on_hover_text(text);
+    if galley.elided || whole != text && !whole.is_empty() {
+        response.on_hover_text(whole);
     }
     ui.painter().galley(at, galley, color);
 }
@@ -493,6 +603,7 @@ mod tests {
                 ..Shortcut::default()
             },
             record: false,
+            folder: Some("somewhere/Lagtective recordings".into()),
         };
         for settings in [settings, Settings::default()] {
             assert_eq!(settings.clone().checked(), settings);

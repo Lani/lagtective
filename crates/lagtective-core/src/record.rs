@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::conditions::Conditions;
 use crate::{Config, Event, Outcome, Stats, Target};
 
 /// How much the clock may differ from the time that passed. Clocks are
@@ -34,6 +35,11 @@ pub enum Entry {
     Mark {
         time: Timestamp,
     },
+    /// What the connection of this computer was like from this moment on.
+    Conditions {
+        time: Timestamp,
+        conditions: Conditions,
+    },
     Stop {
         time: Timestamp,
         summary: String,
@@ -48,6 +54,7 @@ impl Entry {
             Self::Skipped { time, .. }
             | Self::ClockChange { time, .. }
             | Self::Mark { time }
+            | Self::Conditions { time, .. }
             | Self::Stop { time, .. } => *time,
         }
     }

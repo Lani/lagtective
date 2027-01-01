@@ -43,14 +43,14 @@ Click the name of a row to see that host or router in the graph and the log.
 
 - **One spike is only a hint.** Each router and host gets a ping of its own, a moment
   apart, so a short spike may hit just one of them. Look for a place that keeps coming
-  back.
+  back. [The verdict](@/manual/verdict.md) does that for you.
 - **Hop 1 may not be yours.** It usually is, but not always. If you have two routers in a
   row, both are at home. In WSL, hop 1 is Windows.
 - **The last hop shown** is normally the first router of your provider. The app does not
   look for more behind it. “Beyond hop 2” means that hop 2 still answered, and something
   behind it did not.
-- **A connection that gets slow and stays so** counts as usual after a few minutes. Then look at
-  the numbers, not at the colours.
+- **A connection that gets slow and stays so** counts as usual for the colours after a few
+  minutes. The verdict still finds it.
 
 ## Look at a moment {#moment}
 
@@ -62,5 +62,6 @@ between hop 1 and hop 2”.
 
 Click to pin the moment. Click it again or press <kbd>Esc</kbd> to let go.
 
-Above the graph, the two buttons with a spike go to the previous and next spike or loss. The dot with
+Above the graph, the two buttons with a spike go to the previous and next spike, loss or
+[mark](@/manual/while-you-play.md#marks). The dot with
 waves goes back to live.

@@ -22,9 +22,14 @@ the host field, and the size and place of its window. That stays on your compute
 `%APPDATA%\com.lani78.Lagtective` on Windows and
 `~/.local/share/com.lani78.lagtective` on Linux. Delete the folder to forget them.
 
-Pings are only written to a file if you save a log. A log has the addresses of the
-hosts and routers that were pinged, your time zone, and when it was running. Keep
-that in mind before you share one in public.
+The app records what you ping in a file on your computer, and removes it after 30 days unless
+you keep it. These files are in `%LOCALAPPDATA%\com.lani78.Lagtective` on Windows and in the
+folder above on Linux, or in the folder that you choose in the settings. Files in a folder that you
+chose earlier stay until you delete them. The setting **Keep recordings** turns recording off,
+apart from when it runs in the background, and a button on the log stops it while you ping. Recordings and logs have the addresses of the
+hosts and routers that were pinged, your time zone, when it was running, whether you used
+Wi-Fi or a cable, and how much your computer sent and received. The name of your Wi-Fi is not
+in them. Keep that in mind before you share one in public.
 
 ## This website
 

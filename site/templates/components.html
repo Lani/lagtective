@@ -1,13 +1,14 @@
 {#- A picture of the app, in the theme of the page. `narrow` is the one for
-    phones, where a whole window would be too small to read. -#}
-{% component shot(name: string, alt: string, narrow: string = "") %}
+    phones, where a whole window would be too small to read. `small` is for a part
+    of the window, which would be too large at the full width. -#}
+{% component shot(name: string, alt: string, narrow: string = "", small: bool = false) %}
 {%- set light = "pictures/" ~ name ~ "-light.webp" -%}
 {%- set size = get_image_metadata(path=light) -%}
-<a class="shot" href="{{ get_url(path=light) }}"><picture>
+<a class="shot{% if small %} small{% endif %}" href="{{ get_url(path=light) }}"><picture>
 {%- if narrow %}
-{%- set small = get_image_metadata(path="pictures/" ~ narrow ~ "-light.webp") %}
-<source srcset="{{ get_url(path="pictures/" ~ narrow ~ "-dark.webp") }}" media="(max-width: 600px) and (prefers-color-scheme: dark)" width="{{ small.width }}" height="{{ small.height }}">
-<source srcset="{{ get_url(path="pictures/" ~ narrow ~ "-light.webp") }}" media="(max-width: 600px)" width="{{ small.width }}" height="{{ small.height }}">
+{%- set phone = get_image_metadata(path="pictures/" ~ narrow ~ "-light.webp") %}
+<source srcset="{{ get_url(path="pictures/" ~ narrow ~ "-dark.webp") }}" media="(max-width: 600px) and (prefers-color-scheme: dark)" width="{{ phone.width }}" height="{{ phone.height }}">
+<source srcset="{{ get_url(path="pictures/" ~ narrow ~ "-light.webp") }}" media="(max-width: 600px)" width="{{ phone.width }}" height="{{ phone.height }}">
 {%- endif %}
 <source srcset="{{ get_url(path="pictures/" ~ name ~ "-dark.webp") }}" media="(prefers-color-scheme: dark)">
 <img src="{{ get_url(path=light) }}" alt="{{ alt }}" width="{{ size.width }}" height="{{ size.height }}" loading="lazy">
@@ -30,6 +31,12 @@
 <svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><path class="base" d="M0 21.5H34"/></svg>
 {%- endif -%}
 {% endcomponent mark %}
+
+{#- How good the jitter is. The word beside it says the same. -#}
+{% component dot(kind: string) %}
+{#- Without line breaks, as they would end a row of a table. -#}
+<svg class="dot" viewBox="0 0 8 8" aria-hidden="true"><circle class="{{ kind }}" cx="4" cy="4" r="4"/></svg>
+{%- endcomponent dot %}
 
 {#- The rows of the app, simplified, with one slow part of the way. -#}
 {% component way(slow: integer, says: string) %}

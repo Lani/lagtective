@@ -3,16 +3,18 @@
 
 mod about;
 mod app;
+mod background;
 mod bars;
 mod brand;
 mod dialog;
-mod game;
 mod graph;
 mod icons;
+mod instance;
 mod keys;
 mod library;
 mod log;
 mod motion;
+mod panel;
 mod recordings;
 mod session;
 mod settings;
@@ -20,22 +22,34 @@ mod sound;
 mod stretches;
 mod theme;
 mod tray;
+mod verdict;
 mod widgets;
 
 use eframe::{egui, egui_wgpu, wgpu};
+
+use instance::{Start, Wish};
 
 /// How the system knows the app.
 pub const APP_ID: &str = "com.lani78.Lagtective";
 
 /// Usage: `lagtective [HOST | LOG]`. With a host it starts right away, and with
-/// the file of a log it shows that.
+/// the file of a log it shows that. If it is running already, that one does it.
 fn main() -> eframe::Result {
-    let host = std::env::args().nth(1);
+    let argument = std::env::args().nth(1);
     // Not for users: see `game`.
-    if host.as_deref() == Some(game::TRAY) {
-        game::run();
+    if argument.as_deref() == Some(background::TRAY) {
+        background::run();
         return Ok(());
     }
+    let begin = if argument.as_deref() == Some(background::RESUME) {
+        app::Begin::Resume
+    } else {
+        let wish = Wish::new(argument);
+        match instance::start(wish.clone()) {
+            Start::First(listener) => app::Begin::Fresh(listener, wish),
+            Start::Told => return Ok(()),
+        }
+    };
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
@@ -58,7 +72,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Lagtective",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc, host)))),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, begin)))),
     )
 }
 

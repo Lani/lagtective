@@ -57,9 +57,27 @@
 </section>
 
 <section class="wide">
+  <h2>A verdict you can check</h2>
+  <p class="text">Let it run, and it sums up all pings: where the trouble is, how sure that is, and
+    what it is based on. It says “likely” only if a coincidence is improbable, and tells you when it
+    needs more pings. Click a finding to see it in the graph.
+    <a href="{{ get_url(path="@/manual/verdict.md") }}">What the verdict means</a></p>
+  {{ <shot name="verdict" small={true} alt="The verdict: likely between hop 1 and hop 2. That part of the way had 1 loss and 13 spikes, and there was 1 loss beyond hop 2. Below that: 178 of 9000 pings lost, and a jitter of 1.1 ms, which is steady." /> }}
+</section>
+
+<section class="wide">
+  <h2>Press a key when it lags</h2>
+  <p class="text"><b>Run in background</b> closes the window and goes on pinging, and takes next to nothing from
+    your game. Press <kbd>Ctrl</kbd> <kbd>F8</kbd> when it lags. Afterwards, each mark says what was wrong
+    just before, or that the connection looked normal.
+    <a href="{{ get_url(path="@/manual/while-you-play.md") }}">How to use it while you play</a></p>
+  {{ <shot name="mark" alt="A flag in the graph marks a moment of lag, and it is picked. The text says what was wrong: +44 ms between hop 1 and hop 2, 4 s earlier." /> }}
+</section>
+
+<section class="wide">
   <h2>Keep a log of what happened</h2>
-  <p class="text">Save the pings to a file, and it grows while you play or work. Open it later to
-    see when each outage was, how long it lasted and where it was. It is a plain CSV file, so
+  <p class="text">The app records the pings in a file by itself while you play or work. Open it later
+    to see when each outage was, how long it lasted and where it was. It is a plain CSV file, so
     support staff can open it in a spreadsheet.</p>
   {{ <shot name="log" narrow="log-part" alt="An opened log of an evening: 2.0 % lost, two outages, the longest 2 min 10 s. One of them was between hop 1 and hop 2, the other beyond hop 2." /> }}
 </section>

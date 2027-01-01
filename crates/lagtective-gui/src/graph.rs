@@ -13,7 +13,7 @@ use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
 use crate::session::{Phase, Sample, Session, format_ms};
 use crate::stretches::spikes;
 use crate::theme::{self, Palette};
-use crate::widgets::{IconButton, Segment, Segmented, Surface, TextButton, focus_ring, pill};
+use crate::widgets::{IconButton, Segment, Segmented, Surface, focus_ring, pill};
 
 /// Spans offered as presets, in seconds.
 const SPANS: [f64; 3] = [60.0, 600.0, 3600.0];
@@ -25,20 +25,6 @@ const LEFT: f32 = 66.0;
 const RIGHT: f32 = 30.0;
 const TOP: f32 = 54.0;
 const BOTTOM: f32 = 40.0;
-
-/// What was asked for with a button here.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Ask {
-    Mark,
-    GameMode,
-}
-
-/// A button that is only an icon if there is no room for text.
-#[derive(Default)]
-struct Asking {
-    text: TextButton,
-    icon: IconButton,
-}
 
 pub struct Graph {
     /// The time at the right edge while live. Runs with the clock, and glides
@@ -62,10 +48,9 @@ pub struct Graph {
     live: IconButton,
     live_shown: Spring,
     pub bars: Bars,
-    mark: Asking,
-    game: Asking,
+    mark: IconButton,
     /// Taken by whoever does it.
-    pub asked: Option<Ask>,
+    pub marked: bool,
     /// The keys that mark lag, to tell about them.
     pub shortcut: String,
     /// The mark that is pointed at.
@@ -108,9 +93,8 @@ impl Default for Graph {
             live: IconButton::default(),
             live_shown: Spring::new(0.0),
             bars: Bars::default(),
-            mark: Asking::default(),
-            game: Asking::default(),
-            asked: None,
+            mark: IconButton::default(),
+            marked: false,
             shortcut: String::new(),
             over_mark: None,
             pin: None,
@@ -234,7 +218,7 @@ impl Graph {
     }
 
     /// Pin a moment, and bring it into view if it is not.
-    fn go_to(&mut self, time: f64) {
+    pub fn go_to(&mut self, time: f64) {
         self.pin = Some(time);
         self.ignore_pointer = true;
         let span = self.zoom.target.exp();
@@ -755,54 +739,28 @@ impl Graph {
             self.jump(session, forward);
         }
 
-        if session.phase == Phase::Running {
-            let marking = format!(
-                "Mark this moment, also in other programs ({})",
+        let running = session.phase == Phase::Running;
+        if running {
+            let hint = format!(
+                "Mark lag at this moment, also in other programs ({})",
                 self.shortcut
             );
-            let playing = "Close this window and go on in the background (Ctrl+G)".to_owned();
-            // Nothing to go on with yet.
-            let ready = !session.samples.is_empty();
-            let wide = rect.width() >= 580.0;
-            let mut left = rect.left() + if wide { 20.0 } else { 14.0 };
-            for (ask, label, hint, ready) in [
-                (Ask::Mark, "Mark lag", marking, true),
-                (Ask::GameMode, "Game mode", playing, ready),
-            ] {
-                let state = match ask {
-                    Ask::Mark => &mut self.mark,
-                    Ask::GameMode => &mut self.game,
-                };
-                let width = if wide {
-                    TextButton::width(ui, label)
-                } else {
-                    IconButton::SIZE
-                };
-                let place = Rect::from_min_size(pos2(left, spans.top()), vec2(width, size.y));
-                left = place.right() + if wide { 6.0 } else { 4.0 };
-                let response = if wide {
-                    let id = label;
-                    state.text.show(ui, place, id, label, 1.0, palette, motion)
-                } else {
-                    let on = Surface::Tonal;
-                    let icon = &mut state.icon;
-                    icon.show(
-                        ui,
-                        place,
-                        label,
-                        on,
-                        1.0,
-                        palette,
-                        motion,
-                        |painter, c, color| match ask {
-                            Ask::Mark => icons::flag(painter, c, color),
-                            Ask::GameMode => icons::gamepad(painter, c, color),
-                        },
-                    )
-                };
-                if response.on_hover_text(hint).clicked() && ready {
-                    self.asked = Some(ask);
-                }
+            let clicked = self
+                .mark
+                .show(
+                    ui,
+                    button(2.0),
+                    "Mark lag",
+                    Surface::Tonal,
+                    1.0,
+                    palette,
+                    motion,
+                    icons::flag,
+                )
+                .on_hover_text(hint)
+                .clicked();
+            if clicked {
+                self.marked = true;
             }
         }
 
@@ -824,7 +782,7 @@ impl Graph {
                 .live
                 .show(
                     ui,
-                    button(2.0),
+                    button(if running { 3.0 } else { 2.0 }),
                     label,
                     Surface::Tonal,
                     shown,

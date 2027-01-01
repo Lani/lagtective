@@ -4,20 +4,20 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
-    pos2, vec2,
+    self, Align2, Painter, Rect, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2,
+    vec2,
 };
 
 use crate::graph::draw_mark;
-use crate::icons::{self, SaveIcon, SaveState};
+use crate::icons::{self, RecordIcon};
 use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
-use crate::session::{Phase, Session, format_ms};
+use crate::panel::HEADER;
+use crate::recordings;
+use crate::session::{Phase, Recording, Session, format_ms};
 use crate::theme::{self, Palette};
 use crate::widgets::{IconButton, Surface};
 
 const ROW: f32 = 32.0;
-const HEADER: f32 = 56.0;
-const RADIUS: f32 = 22.0;
 
 pub struct Log {
     /// How far the rows are still above their place, in rows, after new ones
@@ -29,10 +29,11 @@ pub struct Log {
     copy: IconButton,
     copied: Option<Instant>,
     tick: Spring,
-    save: IconButton,
-    save_icon: SaveIcon,
+    record: IconButton,
+    record_icon: RecordIcon,
+    folder: IconButton,
     /// The last that was heard about the file.
-    saved: (Option<PathBuf>, u64),
+    recording: (Recording, Option<PathBuf>, u64),
     top: IconButton,
     top_shown: Spring,
     /// On the way back to the newest ping.
@@ -60,9 +61,10 @@ impl Default for Log {
             copy: IconButton::default(),
             copied: None,
             tick: Spring::new(0.0),
-            save: IconButton::default(),
-            save_icon: SaveIcon::default(),
-            saved: (None, 0),
+            record: IconButton::default(),
+            record_icon: RecordIcon::default(),
+            folder: IconButton::default(),
+            recording: Default::default(),
             top: IconButton::default(),
             top_shown: Spring::new(0.0),
             glide: None,
@@ -101,20 +103,6 @@ impl Log {
         palette: &Palette,
         motion: &Motion,
     ) -> Option<usize> {
-        let shadow = egui::Shadow {
-            offset: [0, 6],
-            blur: 28,
-            spread: 0,
-            color: palette.shadow,
-        };
-        ui.painter().add(shadow.as_shape(rect, RADIUS));
-        ui.painter().rect(
-            rect,
-            RADIUS,
-            palette.raised,
-            Stroke::new(1.0, palette.hairline),
-            StrokeKind::Inside,
-        );
         self.header(ui, rect, session, palette, motion);
 
         let list = Rect::from_min_max(
@@ -319,17 +307,10 @@ impl Log {
         palette: &Palette,
         motion: &Motion,
     ) {
-        if let Some(saved) = session.saved() {
-            self.saved = saved;
+        if let Some(recording) = session.recording() {
+            self.recording = recording;
         }
         let middle = rect.top() + 30.0;
-        ui.painter().text(
-            pos2(rect.left() + 20.0, middle),
-            Align2::LEFT_CENTER,
-            "Log",
-            theme::strong(17.0),
-            palette.ink,
-        );
         if session.samples.is_empty() {
             return;
         }
@@ -371,52 +352,66 @@ impl Log {
             ui.request_repaint();
         }
 
+        let (state, path, written) = &self.recording;
+        let state = *state;
+        let step = vec2(-size.x - 4.0, 0.0);
+        let mut button = button.translate(step);
         // What was opened is a file already.
-        if matches!(session.phase, Phase::Opened(_)) {
-            return;
+        if !matches!(session.phase, Phase::Opened(_)) {
+            let place = path.as_ref().map(|path| path.display().to_string());
+            let place = place.unwrap_or_default();
+            let (label, hint) = match state {
+                Recording::On => (
+                    "Stop recording",
+                    format!("Recording to {place}\nClick to stop. Pinging goes on"),
+                ),
+                Recording::Done => ("Recorded", format!("Recorded in {place}")),
+                Recording::Off if path.is_some() => (
+                    "Record",
+                    "Go on recording, with the pings since it stopped".to_owned(),
+                ),
+                Recording::Off => (
+                    "Record",
+                    "Record the pings in a file, from the first one on".to_owned(),
+                ),
+            };
+            let progress = self.record_icon.step(state, *written, motion);
+            let icon = &self.record_icon;
+            let response = if state == Recording::Done {
+                // Nothing is left to do, so it only tells.
+                icon.draw(
+                    ui.painter(),
+                    button.center(),
+                    palette.muted,
+                    state,
+                    progress,
+                );
+                let id = ui.scope_id().with("recorded");
+                let response = ui.interact(button, id, Sense::hover());
+                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
+                response
+            } else {
+                let draw = |painter: &Painter, c, color| {
+                    icon.draw(painter, c, color, state, progress);
+                };
+                let on = Surface::Hover;
+                self.record
+                    .show(ui, button, label, on, 1.0, palette, motion, draw)
+            };
+            if response.on_hover_text(hint).clicked() {
+                session.set_recording(state == Recording::Off, ui.ctx());
+            }
+            button = button.translate(step);
         }
-        let (path, written) = &self.saved;
-        let (state, label, hint) = match path {
-            Some(path) if session.is_active() => (
-                SaveState::Saving,
-                "Saving",
-                format!("Every ping is added to {}", path.display()),
-            ),
-            Some(path) => (
-                SaveState::Saved,
-                "Saved",
-                format!("Saved to {}", path.display()),
-            ),
-            None if session.is_active() => (
-                SaveState::Unsaved,
-                "Save",
-                "Save the log to a file, and keep adding to it while pinging".to_owned(),
-            ),
-            None => (
-                SaveState::Unsaved,
-                "Save",
-                "Save the log to a file".to_owned(),
-            ),
-        };
-        let progress = self.save_icon.step(state, *written, motion);
-        let button = button.translate(vec2(-size.x - 4.0, 0.0));
-        let icon = &self.save_icon;
+        let Some(path) = path else { return };
+        let (label, on, draw) = ("Show in folder", Surface::Hover, icons::show_in_folder);
         if self
-            .save
-            .show(
-                ui,
-                button,
-                label,
-                Surface::Hover,
-                1.0,
-                palette,
-                motion,
-                |painter, c, color| icon.draw(painter, c, color, state, progress),
-            )
-            .on_hover_text(hint)
+            .folder
+            .show(ui, button, label, on, 1.0, palette, motion, draw)
+            .on_hover_text("Show the file in its folder")
             .clicked()
         {
-            session.ask_where_to_save(ui.ctx());
+            recordings::show_file(path);
         }
     }
 }

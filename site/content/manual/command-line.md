@@ -1,7 +1,7 @@
 +++
 title = "Command line"
 description = "How to use lagtective-cli: options, results and finding where a fault is."
-weight = 5
+weight = 7
 +++
 
 `lagtective-cli` does the same as the app, without a window. It is in the same download.
@@ -14,7 +14,8 @@ lagtective-cli --path --log evening.csv
 lagtective-cli --analyze evening.csv
 ```
 
-It runs until you press <kbd>Ctrl</kbd> <kbd>C</kbd>, and then prints a summary.
+It runs until you press <kbd>Ctrl</kbd> <kbd>C</kbd>, and then prints a summary with
+[the verdict](@/manual/verdict.md).
 
 ## Find where a fault is {#path}
 
