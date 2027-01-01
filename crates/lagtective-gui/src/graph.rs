@@ -62,7 +62,7 @@ pub struct Graph {
     live: IconButton,
     live_shown: Spring,
     pub bars: Bars,
-    mark: Asking,
+    mark: IconButton,
     game: Asking,
     /// Taken by whoever does it.
     pub asked: Option<Ask>,
@@ -108,7 +108,7 @@ impl Default for Graph {
             live: IconButton::default(),
             live_shown: Spring::new(0.0),
             bars: Bars::default(),
-            mark: Asking::default(),
+            mark: IconButton::default(),
             game: Asking::default(),
             asked: None,
             shortcut: String::new(),
@@ -234,7 +234,7 @@ impl Graph {
     }
 
     /// Pin a moment, and bring it into view if it is not.
-    fn go_to(&mut self, time: f64) {
+    pub fn go_to(&mut self, time: f64) {
         self.pin = Some(time);
         self.ignore_pointer = true;
         let span = self.zoom.target.exp();
@@ -755,54 +755,50 @@ impl Graph {
             self.jump(session, forward);
         }
 
-        if session.phase == Phase::Running {
-            let marking = format!(
-                "Mark this moment, also in other programs ({})",
+        let running = session.phase == Phase::Running;
+        if running {
+            let hint = format!(
+                "Mark lag at this moment, also in other programs ({})",
                 self.shortcut
             );
-            let playing = "Close this window and go on in the background (Ctrl+G)".to_owned();
-            // Nothing to go on with yet.
-            let ready = !session.samples.is_empty();
+            let clicked = self
+                .mark
+                .show(
+                    ui,
+                    button(2.0),
+                    "Mark lag",
+                    Surface::Tonal,
+                    1.0,
+                    palette,
+                    motion,
+                    icons::flag,
+                )
+                .on_hover_text(hint)
+                .clicked();
+            if clicked {
+                self.asked = Some(Ask::Mark);
+            }
+
+            let label = "Game mode";
             let wide = rect.width() >= 580.0;
-            let mut left = rect.left() + if wide { 20.0 } else { 14.0 };
-            for (ask, label, hint, ready) in [
-                (Ask::Mark, "Mark lag", marking, true),
-                (Ask::GameMode, "Game mode", playing, ready),
-            ] {
-                let state = match ask {
-                    Ask::Mark => &mut self.mark,
-                    Ask::GameMode => &mut self.game,
-                };
-                let width = if wide {
-                    TextButton::width(ui, label)
-                } else {
-                    IconButton::SIZE
-                };
-                let place = Rect::from_min_size(pos2(left, spans.top()), vec2(width, size.y));
-                left = place.right() + if wide { 6.0 } else { 4.0 };
-                let response = if wide {
-                    let id = label;
-                    state.text.show(ui, place, id, label, 1.0, palette, motion)
-                } else {
-                    let on = Surface::Tonal;
-                    let icon = &mut state.icon;
-                    icon.show(
-                        ui,
-                        place,
-                        label,
-                        on,
-                        1.0,
-                        palette,
-                        motion,
-                        |painter, c, color| match ask {
-                            Ask::Mark => icons::flag(painter, c, color),
-                            Ask::GameMode => icons::gamepad(painter, c, color),
-                        },
-                    )
-                };
-                if response.on_hover_text(hint).clicked() && ready {
-                    self.asked = Some(ask);
-                }
+            let (left, width) = if wide {
+                (20.0, TextButton::width(ui, label))
+            } else {
+                (14.0, IconButton::SIZE)
+            };
+            let place = pos2(rect.left() + left, spans.top());
+            let place = Rect::from_min_size(place, vec2(width, size.y));
+            let (text, icon) = (&mut self.game.text, &mut self.game.icon);
+            let response = if wide {
+                text.show(ui, place, label, label, 1.0, palette, motion)
+            } else {
+                let on = Surface::Tonal;
+                icon.show(ui, place, label, on, 1.0, palette, motion, icons::gamepad)
+            };
+            let hint = "Close this window and go on in the background (Ctrl+G)";
+            // Before the first ping there is nothing to go on with.
+            if response.on_hover_text(hint).clicked() && !session.samples.is_empty() {
+                self.asked = Some(Ask::GameMode);
             }
         }
 
@@ -824,7 +820,7 @@ impl Graph {
                 .live
                 .show(
                     ui,
-                    button(2.0),
+                    button(if running { 3.0 } else { 2.0 }),
                     label,
                     Surface::Tonal,
                     shown,

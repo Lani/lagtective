@@ -29,7 +29,7 @@ colour has a light and a dark value, and the palette fades between them.
 | Role | Use for |
 |---|---|
 | `ground` | The window, and the graph, which has no panel of its own |
-| `raised` | What floats above it: host field, log, tooltips, dialogs |
+| `raised` | What floats above it: host field, panel, tooltips, dialogs |
 | `tonal` | Quiet button fills, switch tracks, highlighted rows |
 | `thumb` | The movable part of a switch |
 | `dim` | Over the window while a dialog is open |
@@ -79,7 +79,7 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
 
 - Controls are pills: `pill(height)`. They are 30–38 pt high; the host field is
   48 when docked and 52 on the start screen.
-- The log panel has radius 22, rows inside it 10. Nested corners share a centre:
+- The panel has radius 22, rows inside it 10. Nested corners share a centre:
   inner radius = outer radius − the gap between them.
 - Window margin 20. Floating panels sit 12 from the window edge. Gaps between
   related controls are 8.
@@ -91,7 +91,7 @@ of different sizes with `text_on_baseline`. Format latencies with `format_ms`.
   opens a log left of that. Once the pings have stopped, a house left of those goes
   back to the start screen. Below 560 wide they are only on the start screen;
   Ctrl+comma, Ctrl+O, Esc and dropping a file work everywhere.
-- The smallest window is 420 × 660. Below 860 wide the log moves under the
+- The smallest window is 420 × 660. Below 860 wide the panel moves under the
   graph, and when the area next to it is below 640 the totals move under the
   large number.
 
@@ -124,6 +124,29 @@ out in [src/stretches.rs](src/stretches.rs).
   out, so that at least 10 pings fit.
 - They open with `SMOOTH` once the routers are found. The graph makes room.
 
+## The panel
+
+Beside the graph ([src/panel.rs](src/panel.rs)), with two tabs: **Verdict**, which
+is in front, and **Log**. The tab stays the same for the next session. Save and
+copy belong to the log, so they are only there.
+
+The verdict ([src/verdict.rs](src/verdict.rs)) is about all pings, and the text
+under the large number only about one moment. Do not say the same in both.
+
+- From top to bottom: the conclusion in `strong` 17, what it is based on in
+  `muted`, a row for each part of the way, a hairline, and then lost pings, jitter
+  and connection. Each row is there from the start, so that nothing moves.
+- What is not known yet says what it needs: "Needs 4 more min", rounded, as a
+  number that counts down draws the eye.
+- Only trouble has colour: `slow_text` for spikes and `lost` for losses. What only
+  one ping showed is `muted`, as it is no more than a hint.
+- A row with an arrow goes to its worst moment in the graph, and the next click to
+  the next one.
+- Be exact: "Likely" and "Possibly" have fixed meanings in `lagtective-core`. Never
+  word a conclusion here, or stronger than it is.
+- In a low panel, the rows follow the text right away, so that one is cut off and
+  shows that there are more.
+
 ## Looking at a moment
 
 - One vertical line goes through the graph and all rows. The large number, the
@@ -136,7 +159,7 @@ out in [src/stretches.rs](src/stretches.rs).
   to live. The last is only there while away, at the far left, so that nothing
   moves when it appears. Left and Right go one ping, with Shift one spike.
 - The text says where a delay or loss came from. With nothing pointed at, it says
-  what stands out in view. The room for it does not change, or the graph would
+  the last outage in view. The room for it does not change, or the graph would
   jump while pointing.
 - The large number does not roll while looking back, as that is not news.
 
@@ -145,8 +168,8 @@ out in [src/stretches.rs](src/stretches.rs).
 - A mark is a flag: in the graph at the top of a thin pole, in the log as a row of
   its own between the pings. Flags are `muted`, and `ink` while they are looked at.
   They are the user's, not the network's, so they have no colour.
-- "Mark lag" and "Game mode" are at the left above the graph, only while pinging.
-  Below 580 wide they are icons.
+- "Mark lag" is a flag next to the spike buttons, and "Game mode" is at the left
+  above the graph, both only while pinging. Below 580 wide the latter is an icon too.
 - Pointing at a mark or pinning it puts its answer under the large number: "Lag
   marked 21:14:03 · +85 ms before hop 1, 4 s earlier". A new one shows its answer
   for 10 seconds.

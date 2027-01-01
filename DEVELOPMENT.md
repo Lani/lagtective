@@ -47,6 +47,13 @@ Your group must be within the range in `net.ipv4.ping_group_range`
 (check with `sysctl net.ipv4.ping_group_range`). Running the app also needs what
 [the README lists for Linux](README.md#what-linux-needs).
 
+If the tests of the app crash in a graphics driver under WSL, use the one that draws
+without a graphics card:
+
+```bash
+export WGPU_BACKEND=vulkan VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+```
+
 ### Windows (PowerShell)
 
 Building needs the Visual Studio Build Tools with the "Desktop development with

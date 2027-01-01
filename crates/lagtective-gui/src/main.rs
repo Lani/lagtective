@@ -13,6 +13,7 @@ mod keys;
 mod library;
 mod log;
 mod motion;
+mod panel;
 mod recordings;
 mod session;
 mod settings;
@@ -20,6 +21,7 @@ mod sound;
 mod stretches;
 mod theme;
 mod tray;
+mod verdict;
 mod widgets;
 
 use eframe::{egui, egui_wgpu, wgpu};

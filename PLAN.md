@@ -173,6 +173,10 @@ game mode, after checking that routers do not start to ignore them.
 
 ## Step 5: A report for the provider (M)
 
+Comes after the first half of step 6, as the report needs the verdict: its first
+page is the conclusion. Before it, also do "Look for a new route" and "Choose the
+hops" of step 6, which the evidence depends on.
+
 - [ ] One button that makes a PDF, plus the CSV log for those who want to check it.
       PDF opens everywhere and can be attached to a support case; HTML files are
       often blocked
@@ -194,8 +198,9 @@ game mode, after checking that routers do not start to ignore them.
 What [PingPlotter](https://www.pingplotter.com/products/) and similar tools have,
 and what home users would gain most from:
 
-- [ ] **Wi-Fi or cable, and signal strength** over time. Wi-Fi is a common cause
-      at home, and "before hop 1" alone does not tell people that
+- [x] **Wi-Fi or cable, and signal strength** over time. Wi-Fi is a common cause
+      at home, and "before hop 1" alone does not tell people that. It is in the
+      verdict and the log; there is no graph of it yet
 - [ ] **Choose the hops to watch.** The app picks the nearest routers, up to the
       provider's first one. That stays the default, as it suits most people. But
       "beyond hop 2" covers all the rest of the way, and a router further on can
@@ -212,19 +217,21 @@ and what home users would gain most from:
     router on the way to 1.1.1.1 says nothing about 8.8.8.8. Today all hosts are
     assumed to share the watched routers, which only holds close to home
   - The log says when a hop was added or removed. At most 8 rows, as now
-- [ ] **Say how sure it is.** A spike that all targets behind a point show at the
+- [x] **Say how sure it is.** A spike that all targets behind a point show at the
       same moment is almost certain; one that a single ping shows is a guess. The
       text could say "probably", and a verdict should count only the certain ones
 - [ ] **Reach routers that ignore pings** by sending pings to the host that expire
       at that router, as traceroute does. They also take the same way as pings to
       the host. Try beside today's method, and compare
-- [ ] **Your own traffic** as a quiet line below the graph, read from the network
-      card. Shows when lag comes from a download on this computer that fills the
-      line. It cannot see other devices in the home
-- [ ] **A plain verdict** for a recording: your home network, your provider, or
-      beyond. Only say "your router" if the system's own settings confirm it
+- [x] **Your own traffic**, read from the network card. Shows when lag comes from
+      a download on this computer that fills the line. It cannot see other devices
+      in the home. It is in the log and in what the verdict says
+- [ ] Show that traffic as a quiet line below the graph
+- [x] **A plain verdict**, live and for a log: your home network, the line to your
+      provider, or beyond. Only say "your own network" if the system's own settings
+      confirm it
 - [ ] **Names of the networks** on the way, such as "Telia", from reverse lookups
-- [ ] **Jitter** as a figure. Games suffer from uneven latency, not only from high
+- [x] **Jitter** as a figure. Games suffer from uneven latency, not only from high
 - [ ] **Look for a new route** during long recordings, and mark when it changes
 - [ ] **Test under load:** latency while the line is full, to find
       [bufferbloat](https://en.wikipedia.org/wiki/Bufferbloat). Needs a server to
@@ -283,7 +290,7 @@ game mode (step 4).
 - [ ] Templates for bug reports and a short `CONTRIBUTING.md`
 - [ ] Measure and lower what the window costs: PRD lists 15% of a core and 320 MB
 - [ ] A list of the outages in the app, as the command line has
-- [ ] Tips for each verdict: "before hop 1" → try a cable, move closer
+- [x] Tips for each verdict: "before hop 1" on Wi-Fi → try a cable
 
 ## Not planned
 

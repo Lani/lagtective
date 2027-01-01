@@ -67,13 +67,15 @@ as in `lagtective example.com`, or give the file of a log to open it.
   Shift from spike to spike.
 - One spike is only a hint, as each router and host gets a ping of its own. Look
   for a place that keeps coming back.
+- **Verdict**, in the panel beside the graph, sums up all pings: where the trouble
+  is, how sure that is, and what it is based on. See [The verdict](#the-verdict).
 - Click the name of a row to see that host or router in the graph and the log.
 - Type several hosts with spaces between them to compare them, such as
   `1.1.1.1 8.8.8.8`, the first suggestion on the start screen. That also tells an
   outage of one host from one of your connection.
 - The hosts you used last are suggested too. The cross that appears when you point
   at one removes it, and so does the Delete key.
-- The graph and the log are linked: point at one and the other follows.
+- **Log**, in the same panel, lists every ping. The graph and the log are linked: point at one and the other follows.
 - Drag the graph to look back, scroll to zoom.
 - Losses are red bands with a cross. Otherwise colour shows latency, from teal
   (fast) to orange (slow).
@@ -89,6 +91,25 @@ as in `lagtective example.com`, or give the file of a log to open it.
 - Enter starts, Esc goes back to live, then stops and then goes to the start
   screen, Ctrl+L goes to the host field.
 - The theme follows the system unless you pick one, and so does reduced motion.
+
+### The verdict
+
+| It says | Meaning |
+|---|---|
+| Likely … | Most problems were in this place, and that is hardly a coincidence |
+| Possibly … | Most were there, but there are too few to be sure. Ping for longer |
+| Problems in different places | No part of the way has most of them |
+| Only on the way to a host | The other hosts worked at those moments, so your connection did too |
+| No problems found | There were none in the pings. Hiccups between two pings can be missed |
+
+- "Your own network" is the way to your router. On Wi-Fi, try a cable.
+- "The line to your provider" can be slow because of your provider, or because
+  something at home fills it, such as a download. The verdict says if this computer
+  did that; it cannot see other devices.
+- Click a place to see its worst moment in the graph, and again for the others.
+- Ping two hosts or more. What only one ping shows is no proof.
+- Lost pings needs about 300 pings, which is 5 minutes, to rule out that 1 in 100
+  gets lost. Jitter is how much the latency changes from one ping to the next.
 
 ### While you play
 
@@ -224,7 +245,7 @@ lagtective-cli --analyze connection.csv
 ```
 
 The analysis shows the loss, the latencies, when each outage began and how
-long it lasted, and the marks. The app opens the same files.
+long it lasted, the marks, and [the verdict](#the-verdict). The app opens the same files.
 
 A log is a CSV file with one line per probe. If several hosts were pinged, their
 lines are mixed:
@@ -248,6 +269,7 @@ lines are mixed:
 | `not_sent` | A problem on this computer; does not count as loss |
 | `unfinished` | Stopped before the timeout; does not count |
 | `mark` | The user felt lag at this moment |
+| `connection` | Wi-Fi with its signal or cable, the router, and how much this computer received and sent. The name of the Wi-Fi is not saved |
 | `start`, `stop` | Begin and end of a run, with its settings and totals |
 | `skipped`, `clock_change` | The computer slept, was too busy, or its clock was set |
 

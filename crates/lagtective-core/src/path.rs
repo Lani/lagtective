@@ -90,7 +90,7 @@ fn choose(hops: &[Option<IpAddr>], answering: &[IpAddr]) -> Vec<Target> {
 
 /// Whether the address is not one for networks at home or at work. Addresses
 /// that providers share between customers (100.64.0.0/10) count as public.
-fn is_public(address: IpAddr) -> bool {
+pub(crate) fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(ip) => !(ip.is_private() || ip.is_link_local() || ip.is_loopback()),
         IpAddr::V6(ip) => !(ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback()),

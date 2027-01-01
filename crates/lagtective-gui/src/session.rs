@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 use jiff::{SignedDuration, Timestamp, ZonedDateTime, tz::TimeZone};
 use lagtective_core::{
-    Config, Entry, Event, Family, Log, LogFile, ProbeResult, Recorder, Run, Stats, Step, Target,
-    find_path, format_span, is_gap,
+    Conditions, Config, Entry, Event, Family, Judge, Log, LogFile, ProbeResult, Recorder, Run,
+    Stats, Step, Target, Verdict, find_path, format_span, is_gap,
 };
 use serde::{Deserialize, Serialize};
 
@@ -299,6 +299,8 @@ pub struct Session {
     pub tracks: Vec<Track>,
     shown: usize,
     faults: Vec<Fault>,
+    /// What all pings together say, once there are any.
+    pub verdict: Option<Arc<Verdict>>,
     /// In the order of time.
     pub marks: Vec<Mark>,
     /// How often the faults were looked for when these were copied.
@@ -354,6 +356,8 @@ struct Archive {
     forget: bool,
     problem: Option<String>,
     ended: bool,
+    judge: Judge,
+    verdict: Option<Arc<Verdict>>,
     /// How many times a result of the first host was written to the file.
     written: u64,
 }
@@ -414,10 +418,31 @@ impl Archive {
             self.log.add(&self.targets[track], entry.clone());
             self.entries.push((track, entry));
         }
+        self.look_at_log(false);
         // Nothing new can be found while all goes well.
         if changed {
             self.faults = find_faults(&self.log);
             self.searches += 1;
+        }
+    }
+
+    fn look_at_log(&mut self, over: bool) {
+        if self.judge.update(&self.log, over) || over && !self.log.runs.is_empty() {
+            self.verdict = Some(Arc::new(self.judge.verdict(&self.log)));
+        }
+    }
+
+    /// What the connection of this computer is like from now on.
+    fn add_conditions(&mut self, time: Timestamp, conditions: Conditions) {
+        if self.ended || self.targets.is_empty() {
+            return;
+        }
+        // It is about all of them, but each line in the file has a target.
+        let entry = Entry::Conditions { time, conditions };
+        self.write(0, std::slice::from_ref(&entry));
+        if !self.forget {
+            self.log.add(&self.targets[0], entry.clone());
+            self.entries.push((0, entry));
         }
     }
 
@@ -495,6 +520,7 @@ impl Archive {
     /// Close the files.
     fn end(&mut self) {
         self.ended = true;
+        self.look_at_log(true);
         if let Some(file) = self.recording.take() {
             match file.close() {
                 Err(problem) => self.fail_recording(&problem),
@@ -712,6 +738,7 @@ impl Session {
         archive.entries = entries.collect();
         archive.faults = find_faults(&log);
         archive.log = log;
+        archive.look_at_log(false);
         archive.searches = 1;
         *lock(&session.archive) = archive;
         session.run(&handover.settings, count, known, ctx);
@@ -795,6 +822,7 @@ impl Session {
             config,
             tracks,
             shown: 0,
+            verdict: None,
             faults: Vec::new(),
             marks: Vec::new(),
             searches: 0,
@@ -840,6 +868,7 @@ impl Session {
         let summary = describe(&started, &end, &faults, others);
         let show_dates = started.date() != end.date();
         let mut session = Self::idle(host, Config::default(), Instant::now(), started);
+        session.verdict = Some(Arc::new(Judge::read(&log)));
         session.tracks = tracks;
         session.faults = faults;
         session.take_marks(&log.marks);
@@ -1058,6 +1087,10 @@ impl Session {
                 self.faults.clone_from(&archive.faults);
                 self.searches = archive.searches;
             }
+            // That of an opened log does not come from there.
+            if archive.verdict.is_some() {
+                self.verdict.clone_from(&archive.verdict);
+            }
             if archive.marks.len() > self.marks.len() {
                 self.take_marks(&archive.marks);
             }
@@ -1090,6 +1123,22 @@ impl Session {
 
     pub fn is_active(&self) -> bool {
         matches!(self.phase, Phase::LookingUp | Phase::Running)
+    }
+
+    /// Whether the routers may still be found.
+    pub fn looks_for_routers(&self) -> bool {
+        let found = self.tracks.iter().any(|t| t.hop.is_some());
+        self.settings.routers && !found && self.is_active() && self.now() < 20.0
+    }
+
+    /// When the ping was sent that left at this time, in seconds since the start.
+    pub fn seconds_at(&self, time: Timestamp) -> f64 {
+        // Not worked out from the time, as the clock can have been changed.
+        let near = self.samples.partition_point(|s| s.time < time);
+        let near = near.saturating_sub(1)..(near + 1).min(self.samples.len());
+        let apart = |s: &&Sample| s.time.duration_since(time).abs();
+        let nearest = self.samples[near].iter().min_by_key(apart);
+        nearest.map_or(0.0, |s| s.sent)
     }
 
     /// Seconds since the session started.
@@ -1254,6 +1303,9 @@ impl Session {
         let mut archive = lock(&session.archive);
         archive.faults = find_faults(&archive.log);
         archive.searches += 1;
+        archive.judge = Judge::default();
+        archive.look_at_log(true);
+        session.verdict.clone_from(&archive.verdict);
         drop(archive);
         session.shown = 0;
         stretches::settle(&mut session.tracks, f64::MIN);
@@ -1476,7 +1528,11 @@ impl Worker {
                     false => self.ping_routers(routers, targets.len(), &self.config),
                 });
             }
-            let mut errors = self.ping(&targets, 0, &self.config);
+            let mut errors = lagtective_core::watch_during(
+                targets[0].0.address,
+                |time, conditions| lock(&self.archive).add_conditions(time, conditions),
+                || self.ping(&targets, 0, &self.config),
+            );
             // After enough pings the routers stop by themselves, so that their
             // last ones get a result too. Without the hosts they are of no use.
             if !errors.is_empty() || !self.pinging_routers.load(Ordering::Relaxed) {

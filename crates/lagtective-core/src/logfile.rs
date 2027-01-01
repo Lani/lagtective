@@ -15,6 +15,7 @@ use jiff::Timestamp;
 
 use crate::Target;
 use crate::analysis::Log;
+use crate::conditions::Conditions;
 use crate::record::{Entry, Probe, ProbeResult, Start};
 
 const COLUMNS: [&str; 9] = [
@@ -186,6 +187,10 @@ fn to_fields(entry: &Entry, target: &Target) -> [String; 9] {
             *detail = "the user felt lag".to_owned();
             (*time, "mark")
         }
+        Entry::Conditions { time, conditions } => {
+            *detail = conditions.to_string();
+            (*time, "connection")
+        }
         Entry::Stop { time, summary } => {
             detail.clone_from(summary);
             (*time, "stop")
@@ -315,6 +320,10 @@ fn from_fields(line: &StringRecord) -> Option<(Entry, Target)> {
             let seconds = setting(detail, "seconds")?.parse().ok()?;
             return Some((Entry::ClockChange { time, seconds }, target));
         }
+        "connection" => {
+            let conditions = Conditions::read(|name| setting(detail, name));
+            return Some((Entry::Conditions { time, conditions }, target));
+        }
         "mark" => return Some((Entry::Mark { time }, target)),
         "stop" => {
             let summary = detail.to_owned();
@@ -359,7 +368,7 @@ fn milliseconds(ms: f64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, Recorder, Stats};
+    use crate::{Config, Link, Recorder, Stats};
     use std::fs;
     use std::path::PathBuf;
 
@@ -415,6 +424,15 @@ mod tests {
         Target::new("example.com", "93.184.215.14".parse().unwrap())
     }
 
+    fn conditions() -> Conditions {
+        Conditions {
+            link: Some(Link::Wifi { signal: Some(71) }),
+            gateway: Some("192.168.1.1".parse().unwrap()),
+            received: Some(12_500),
+            sent: Some(300),
+        }
+    }
+
     fn entries() -> Vec<Entry> {
         let time = Timestamp::from_millisecond(1_782_671_400_123).unwrap();
         let (recorder, start) = Recorder::start(&target(), &Config::default());
@@ -427,6 +445,10 @@ mod tests {
         let seconds = -3600.5;
         entries.push(Entry::ClockChange { time, seconds });
         entries.push(Entry::Mark { time });
+        entries.push(Entry::Conditions {
+            time,
+            conditions: conditions(),
+        });
         entries.extend(recorder.finish(&Stats::default(), "stopped"));
         entries
     }
@@ -448,6 +470,7 @@ mod tests {
         assert_eq!(run.probes[0].time.as_millisecond(), 1_782_671_400_123);
         assert_eq!((run.skipped, run.clock_changes), (57, 1));
         assert_eq!(log.marks, [run.probes[0].time]);
+        assert_eq!(log.conditions, [(run.probes[0].time, conditions())]);
         assert!(run.ended.is_some());
     }
 

@@ -21,8 +21,8 @@ use crate::graph::{Ask, Graph};
 use crate::icons;
 use crate::keys::{Keys, State};
 use crate::library::{Did, Library};
-use crate::log::Log;
 use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp};
+use crate::panel::Panel;
 use crate::recordings;
 use crate::session::{Handover, Missing, Phase, Session, format_ms, parse_hosts};
 use crate::settings::Settings;
@@ -103,7 +103,7 @@ pub struct App {
     library: Library,
 
     graph: Graph,
-    log: Log,
+    panel: Panel,
     dark: Option<Spring>,
     applied: Option<Palette>,
     /// 0 = start screen, 1 = results.
@@ -176,7 +176,7 @@ impl App {
             resuming: None,
             library: Library::new(None),
             graph: Graph::default(),
-            log: Log::default(),
+            panel: Panel::default(),
             dark: None,
             applied: None,
             open: Spring::new(0.0),
@@ -223,7 +223,7 @@ impl App {
         self.pointed = None;
         self.graph.restart();
         self.graph.make_room(self.saved.settings.interval);
-        self.log = Log::default();
+        self.panel.restart();
         self.latency = RollingText::default();
         let settings = &self.saved.settings;
         let record_in = self.library.dir().filter(|_| settings.record);
@@ -271,7 +271,7 @@ impl App {
         } else {
             self.graph.show_all(&session);
         }
-        self.log = Log::default();
+        self.panel.restart();
         self.latency = RollingText::default();
         self.session = Some(session);
     }
@@ -597,7 +597,7 @@ impl App {
     }
 
     /// Where a delay or loss at the moment that is pointed at came from, or
-    /// else what stands out in view. The short version is for when the first
+    /// else the last outage in view. The short version is for when the first
     /// does not fit.
     fn story(&self, session: &Session, moment: Option<usize>, wide: bool) -> Option<(Text, Text)> {
         let new = session.marks.last();
@@ -633,8 +633,8 @@ impl App {
         if session.phase != Phase::Running || !sent || session.losing_streak() > 0 && !told {
             return None;
         }
-        let range = self.graph.visible(session);
-        stretches::overview(session, range, self.graph.in_view())
+        let outage = stretches::last_outage(session, self.graph.in_view())?;
+        Some((outage.clone(), outage))
     }
 
     /// The current latency in large type, or the one that is pointed at, with
@@ -847,7 +847,7 @@ impl App {
 
         let Some(session) = &self.session else { return };
         let pointed = self.pointed.take();
-        let over_log = self.log.over_mark.map(|over| over.0);
+        let over_log = self.panel.log.over_mark.map(|over| over.0);
         let from_log = pointed.filter(|p| !p.1).map(|p| p.0);
         let from_graph = pointed.filter(|p| p.1).map(|p| p.0);
         let on_graph = self.graph.show(
@@ -858,7 +858,7 @@ impl App {
             .graph
             .pinned_mark(session)
             .filter(|_| on_graph.is_none());
-        let on_log = self.log.show(
+        let on_log = self.panel.show(
             ui,
             log,
             session,
@@ -868,18 +868,21 @@ impl App {
             palette,
             motion,
         );
-        if let Some((mark, true)) = self.log.over_mark {
+        if let Some((mark, true)) = self.panel.log.over_mark {
             self.graph.toggle_mark(session, mark);
         }
-        let over_log = self.log.over_mark.map(|over| over.0);
+        let over_log = self.panel.log.over_mark.map(|over| over.0);
         let pinned_mark = pinned_mark.filter(|_| on_log.is_none());
         let pointed_mark = over_graph.or(over_log).or(pinned_mark);
         if self.pointed_mark != pointed_mark {
             self.pointed_mark = pointed_mark;
             ui.request_repaint();
         }
-        if self.log.went_to_newest() {
+        if self.panel.log.went_to_newest() {
             self.graph.unpin();
+        }
+        if let Some(time) = self.panel.asked.take() {
+            self.graph.go_to(session.seconds_at(time));
         }
         let pinned = self.graph.pinned().and_then(|time| session.index_at(time));
         self.pointed = on_graph
@@ -892,7 +895,7 @@ impl App {
         {
             session.show_track(track);
             self.pointed = None;
-            self.log.restart();
+            self.panel.log.restart();
             self.latency = RollingText::default();
             ui.request_repaint();
         }
@@ -1201,6 +1204,7 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panel::Tab;
     use crate::settings::IpVersion;
     use egui_kittest::{Harness, kittest::Queryable};
 
@@ -1236,6 +1240,12 @@ mod tests {
             });
         harness.run_steps(90);
         harness
+    }
+
+    fn open_log_tab(harness: &mut Harness<'static, App>) {
+        harness.get_by_label("Log").click();
+        harness.run_steps(60);
+        assert!(harness.state().panel.tab == Tab::Log);
     }
 
     /// Set LAGTECTIVE_SHOTS to a folder to save what the tests look at.
@@ -1601,8 +1611,10 @@ mod tests {
         ] {
             let mut harness = harness(size, theme, count);
             harness.get_by_label("Stop");
-            harness.get_by_label("Copy");
             shot(&mut harness, name);
+            open_log_tab(&mut harness);
+            harness.get_by_label("Copy");
+            shot(&mut harness, &format!("{name}-log"));
         }
     }
 
@@ -1685,6 +1697,9 @@ mod tests {
         // It is a file already, and not running.
         assert!(harness.query_by_label("Cancel").is_none());
         harness.get_by_label("Start");
+        harness.get_by_label_contains("To example.com: ");
+        let session = harness.state().session.as_ref().unwrap();
+        assert!(session.verdict.as_ref().unwrap().moments > 7000);
         shot(&mut harness, "log-light");
         harness.hover_at(pos2(690.0, 500.0));
         harness.run_steps(60);
@@ -1755,6 +1770,35 @@ mod tests {
             harness.run_steps(90);
             shot(&mut harness, name);
         }
+    }
+
+    #[test]
+    fn a_finding_leads_to_its_moments() {
+        let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
+        harness.state_mut().session = Some(way());
+        harness.run_steps(60);
+        let pinned = |h: &Harness<'static, App>| {
+            let app = h.state();
+            let session = app.session.as_ref().unwrap();
+            session.index_at(app.graph.pinned().unwrap()).unwrap()
+        };
+        // The worst one first, which is the outage, and then the spike.
+        harness
+            .get_by_label("Hop 1 to hop 2: 1 loss, 1 spike")
+            .click();
+        harness.run_steps(60);
+        assert_eq!(pinned(&harness), 45);
+        harness
+            .get_by_label("Hop 1 to hop 2: 1 loss, 1 spike")
+            .click();
+        harness.run_steps(60);
+        assert_eq!(pinned(&harness), 39);
+        shot(&mut harness, "verdict-finding");
+        // The same half stays in front for the next session.
+        open_log_tab(&mut harness);
+        harness.state_mut().show_log(way());
+        harness.run_steps(60);
+        assert!(harness.state().panel.tab == Tab::Log);
     }
 
     #[test]
@@ -1889,6 +1933,7 @@ mod tests {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 0);
         harness.state_mut().session = Some(way());
         harness.run_steps(60);
+        open_log_tab(&mut harness);
         harness.get_by_label("Mark lag").click();
         harness.run_steps(60);
         let row = harness.get_by_label_contains(", lag marked").rect();
@@ -2188,6 +2233,7 @@ mod tests {
     #[test]
     fn a_scrolled_log_offers_the_way_back() {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 200);
+        open_log_tab(&mut harness);
         assert!(harness.query_by_label("Back to newest").is_none());
         harness.hover_at(pos2(950.0, 400.0));
         scroll(&mut harness, -2000.0);
@@ -2203,6 +2249,7 @@ mod tests {
     #[test]
     fn moving_the_log_from_the_graph_offers_the_way_back() {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Light, 2000);
+        open_log_tab(&mut harness);
         let offered = |h: &Harness<'static, App>| h.query_by_label("Back to newest").is_some();
         let away = pos2(500.0, 130.0);
         // Pointing at an older ping scrolls the log to it.
@@ -2234,6 +2281,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("lagtective-gui-{}-icon.csv", std::process::id()));
         let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 40);
+        open_log_tab(&mut harness);
         harness.hover_at(pos2(1056.0, 122.0));
         harness.run_steps(60);
         shot(&mut harness, "save-hint");
@@ -2260,6 +2308,7 @@ mod tests {
     #[test]
     fn graph_and_log_point_at_the_same_ping() {
         let mut harness = harness([1120.0, 720.0], ThemePreference::Dark, 200);
+        open_log_tab(&mut harness);
         harness.hover_at(pos2(300.0, 500.0));
         harness.run_steps(60);
         let (index, on_graph) = harness.state().pointed.unwrap();

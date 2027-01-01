@@ -4,12 +4,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use clap::Parser;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use lagtective_core::{
-    Config, Entry, Event, Family, Log, LogFile, Outcome, Recorder, Stats, Step, Target,
+    Conditions, Config, Entry, Event, Family, Log, LogFile, Outcome, Recorder, Stats, Step, Target,
     common_hosts, parse_count, parse_seconds, parse_size, parse_ttl,
 };
 
@@ -148,11 +149,22 @@ fn ping(args: &Args) -> Result<Stats, String> {
         });
         targets.splice(..0, hops);
     }
-    let mut log = Output { log, warned: false };
-    let result = match &targets[..] {
+    let mut log = Output {
+        log,
+        warned: false,
+        new_conditions: Arc::default(),
+        conditions: Vec::new(),
+    };
+    // All pings leave by the same card. Seen from a router at home there is no
+    // router in between, so the way to a host is what counts.
+    let host = targets.iter().rfind(|t| t.0.hop_number().is_none());
+    let towards = host.unwrap_or(&targets[0]).0.address;
+    let new = log.new_conditions.clone();
+    let report = |time, conditions| lock(&new).push((time, conditions));
+    let result = lagtective_core::watch_during(towards, report, || match &targets[..] {
         [(target, address)] => ping_one(target, *address, &config, &mut log),
         _ => ping_many(&targets, &config, &mut log),
-    };
+    });
     if let Some(log) = log.log
         && let Err(problem) = log.close()
     {
@@ -165,12 +177,27 @@ fn ping(args: &Args) -> Result<Stats, String> {
 struct Output {
     log: Option<LogFile>,
     warned: bool,
+    /// What the connection of this computer was like. Another thread adds to
+    /// it, and it goes to the file with the next pings.
+    new_conditions: Arc<Mutex<Vec<(Timestamp, Conditions)>>>,
+    conditions: Vec<(Timestamp, Conditions)>,
+}
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Output {
     fn write(&mut self, target: &Target, entries: &[Entry]) {
+        let new = std::mem::take(&mut *lock(&self.new_conditions));
+        if let Some(log) = &self.log {
+            log.write(target, entries);
+            for (time, conditions) in new.iter().cloned() {
+                log.write(target, &[Entry::Conditions { time, conditions }]);
+            }
+        }
+        self.conditions.extend(new);
         let Some(log) = &self.log else { return };
-        log.write(target, entries);
         if !self.warned
             && let Some(problem) = log.problem()
         {
@@ -282,6 +309,8 @@ fn ping_many(
         say!("");
         report::print_comparison(&group);
     }
+    results.conditions = std::mem::take(&mut log.conditions);
+    report::print_verdict(&results);
     Ok(total)
 }
 

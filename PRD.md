@@ -45,6 +45,7 @@ The newest release is
 | Analyse a log: loss, latencies, and when outages began and how long they lasted | Done |
 | Ping several hosts at once, in one log | Done |
 | Find the nearest routers and tell between which of them an outage was | Done |
+| Say where the trouble is and how sure that is, after pinging several hosts and for a log | Done |
 
 ### Desktop app (`lagtective`)
 
@@ -71,6 +72,10 @@ easy to understand, and never make the user wait for an animation.
 | Point at or pin a moment to compare it for all hosts and routers | Done |
 | Go to the previous or next spike or loss, and back to live, with a button or key | Done |
 | Say in words where each outage was | Done |
+| A verdict that follows the pings: where the trouble is, how sure that is, what it is based on, and what needs more pings. Also for an opened log | Done |
+| Go from a finding of the verdict to its moments in the graph | Done |
+| Show lost pings, jitter, and Wi-Fi with its signal or cable | Done |
+| Save Wi-Fi signal and traffic of this computer in the log, without the name of the network | Done |
 | Show any host or router in the graph and the log by clicking its name | Done |
 | Open a log, with the graph, the totals and a summary of the outages | Done |
 | Set what the command line can: interval, timeout, size, TTL, IP version, count, and whether to look for routers | Done |
@@ -130,6 +135,9 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - `run_many` runs one `run` per target, each on its own thread, and `path.rs`
   finds the routers. `analysis/compare.rs` compares runs that overlap in time and
   places the outages. Both front ends use these.
+- `verdict.rs` follows a log while it grows and says where the trouble is. Both
+  front ends show what it says. `conditions.rs` reads the network card, with a
+  backend for each system, and its entries go into the same log.
 - The app calls these on background threads (`session.rs`), which pass results
   to the window over a channel. Each target is a `Track`, and a `Session` reads
   like the one that is shown. The app needs `Sent` to draw a ping that is
@@ -171,6 +179,18 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | The rows show the delay each part of the way added, not the latency of each target | A delay near by shows up at everything behind it, so all rows would light up and leave it to the user to find the first |
 | A router never counts as slower than what lies behind it | Routers may answer pings late while they pass on others at full speed |
 | A spike is more than 5 ms above what is usual for that part, and more than 4 times its usual deviation. Usual is the median of the 300 pings before | Most spikes are small, and a fixed limit in ms would miss them near by and find them all the time far away |
+| The verdict only counts what at least two pings showed at the same moment | Routers answer late or not at all while they pass on others at full speed, and single pings are slow for many reasons |
+| "Likely" needs a majority that is a coincidence in less than 1 of 100 cases, such as 7 of 7, or five moments in a row in one place | With the usual 5 of 100, two equally common faults were taken for one in 12% of simulated sessions, as every new ping is another chance for a coincidence. With 1 of 100 it is 5% |
+| Words and counts instead of percentages | A figure such as "87% sure" would suggest a precision that the method does not have |
+| Spikes below 20 ms are listed as small, and never lead to a verdict | That is a little more than one picture at 60 per second, so nobody can see it in a game |
+| "No problems found", never "your connection is fine" | Trouble between two pings is missed. It takes 299 pings without a loss to rule out a loss of 1%, at 95% |
+| "The line to your provider", never "your provider is at fault" | A line that is full at home delays pings in the same place. Only behind a router with a public address does it say "your provider or further on" |
+| "Your own network" only if the first router is the gateway in the system's settings | An address does not tell whose router it is |
+| What is slow for minutes is found by comparing the median of each 60 moments with the best one | Compared with the pings just before, it would soon count as usual |
+| Jitter is the average change from one reply to the next, for the host that varies least | The same idea as in RFC 3550 and RFC 5481, and not raised by a single slow host |
+| On Windows only the signal strength is asked for, not the connection | The connection has the name of the network, for which Windows asks for access to the location |
+| The verdict and the log share a panel, with the verdict in front | Both at once would fill the window. The log is for looking up details |
+| "Mark lag" is an icon, "Game mode" has its text | Two texts cluttered the window. Marking is mostly done with the keys, and an icon alone would not tell what game mode is |
 | rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
 | Controls drawn by the app itself | Stock egui controls look like a developer tool |
@@ -225,8 +245,16 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - Each router and host gets a ping of its own, a moment apart. So a single spike
   can be placed wrongly, for example when it only hit one of them. The app says
   so in a tooltip.
-- A connection that gets slow and stays that way counts as usual after about 150
-  pings, which is a few minutes with one per second.
+- In the rows and the graph, a connection that gets slow and stays that way counts
+  as usual after about 150 pings, which is a few minutes with one per second. The
+  verdict does find it, if it lasts for a minute or more and was faster at another
+  time.
+- The verdict cannot tell the way there from the way back, which can be another
+  one, and all hosts are assumed to share the watched routers.
+- The traffic is that of this computer. What other devices at home do is not known,
+  and the verdict says so.
+- A VPN or a virtual computer, such as WSL, shows as "Virtual". Whether there is
+  Wi-Fi behind it is not known.
 - The rows of the routers start at the next ping after they are found. With a
   long interval that takes a while.
 - The app reports an outage at the second lost ping, but names its place only
@@ -243,6 +271,12 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - A host name is looked up once, at the start. The first address is used that has
   the IP version that was asked for.
 - Windows does not report the reply TTL over IPv6.
+- Windows drops pings if hundreds are under way at the same moment. To the computer
+  itself, about 256 can wait, of all programs together; more fail as "not sent", and
+  a few count as lost. From another computer, 339 of 1000 replies were dropped that
+  had arrived at once, and none of 100. A normal session has one per target at a time,
+  at most 8 in the app, so it is far from that: 8 targets twice per second, and 2
+  targets 100 times per second, lost none.
 - The shortcut may not reach the app while a program that runs as administrator
   is in front. That has not been tried.
 - On GNOME the tray icon, and so game mode, needs an extension. The app says so.
@@ -266,6 +300,24 @@ app's screens and dialogs at several window sizes, in both themes and by
 keyboard. They must be run on Linux and Windows
 separately.
 
+The verdict was tried on 2000 simulated sessions of 15 minutes for each kind of
+fault, with routers that answer late or ignore pings, and with single pings that
+are slow or lost for no reason. `cargo test --release -p lagtective-core how_often
+-- --ignored --nocapture` prints the figures:
+
+| Fault | "Likely" and right | "Likely" and wrong at the end | "Likely" and wrong at any minute | Left open |
+|---|---|---|---|---|
+| None | | 0 | 0 | 2000 |
+| Spikes | 944 | 0 | 0 | 1056 |
+| Losses | 1029 | 0 | 0 | 971 |
+| An outage of 12 s | 1748 | 0 | 0 | 252 |
+| Slow for 5 minutes | 1745 | 0 | 8 | 255 |
+| Spikes in two places, equally often | | 67 | 107 | 1933 |
+
+"Left open" includes "Possibly". If a router is left out because it ignores pings,
+the longer stretch counts as right. Real connections can behave in ways that the
+simulation does not have.
+
 Timeouts, expired TTLs, unreachable hosts reported by a router, unknown host
 names and missing routes were tried by hand with the command-line tool on both
 systems, and Ctrl+C on Linux. So were late replies, by setting a timeout shorter
@@ -288,6 +340,9 @@ build by the GNU toolchain, not with the one that is released.
 
 Not checked:
 
+- The signal of a real Wi-Fi card, on either system, and that Windows does not ask
+  for access to the location then. It was only tried with a cable and in WSL.
+- The verdict on a connection with a known real fault.
 - The shortcut in real games, in full screen, with anti-cheat, or in programs that
   run as administrator.
 - The tray icon and the shortcut on a real GNOME or KDE.

@@ -4,6 +4,13 @@ What is new for those who use Lagtective. The newest version comes first.
 
 ## 0.3.0
 
+- **Verdict:** a new tab beside the graph says where the trouble is, how sure that
+  is, and what it is based on, while it pings and for an opened log. It says so if it
+  needs more pings, and a click on a finding shows the moment in the graph. The log is
+  in the tab next to it.
+- **Jitter, and Wi-Fi or cable** are shown with the verdict. The signal of the Wi-Fi
+  and how much this computer sends and receives are saved in the log, without the name
+  of the network.
 - **Mark lag** with a button, or with Ctrl+F8 in any program while pinging, such
   as a game. Each mark is a flag in the graph and the log, and says what was wrong
   in the 30 seconds before, or that the connection looked normal. The keys can be
@@ -15,7 +22,7 @@ What is new for those who use Lagtective. The newest version comes first.
   start screen. Recordings are removed after 30 days unless you keep them, and a
   setting turns this off.
 - A button and Esc go back to the start screen once the pings have stopped.
-- The command line shows marks with `--analyze`.
+- The command line shows the verdict, and marks with `--analyze`.
 
 ## 0.2.0
 

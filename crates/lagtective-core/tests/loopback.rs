@@ -62,16 +62,20 @@ fn payload_size_limits() {
     assert!(run(target, &config, &AtomicBool::new(false), |_| {}).is_err());
 }
 
+/// Windows lets about 256 pings to this computer wait at once, of all programs
+/// together, and fails or loses the rest. See the known limits in PRD.md.
+const AT_ONCE: u64 = if cfg!(windows) { 200 } else { 500 };
+
 #[test]
 fn many_probes_at_once() {
     let target = resolve("127.0.0.1", Family::V4).unwrap();
     let config = Config {
-        count: Some(500),
+        count: Some(AT_ONCE),
         interval: Duration::ZERO,
         ..Config::default()
     };
     let stats = run(target, &config, &AtomicBool::new(false), |_| {}).unwrap();
-    assert_eq!((stats.sent, stats.received), (500, 500));
+    assert_eq!((stats.sent, stats.received), (AT_ONCE, AT_ONCE));
 }
 
 #[test]

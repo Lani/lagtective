@@ -4,20 +4,18 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
-    pos2, vec2,
+    self, Align2, Rect, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 
 use crate::graph::draw_mark;
 use crate::icons::{self, SaveIcon, SaveState};
 use crate::motion::{Motion, SNAPPY, Spring, smoothstep};
+use crate::panel::HEADER;
 use crate::session::{Phase, Session, format_ms};
 use crate::theme::{self, Palette};
 use crate::widgets::{IconButton, Surface};
 
 const ROW: f32 = 32.0;
-const HEADER: f32 = 56.0;
-const RADIUS: f32 = 22.0;
 
 pub struct Log {
     /// How far the rows are still above their place, in rows, after new ones
@@ -101,20 +99,6 @@ impl Log {
         palette: &Palette,
         motion: &Motion,
     ) -> Option<usize> {
-        let shadow = egui::Shadow {
-            offset: [0, 6],
-            blur: 28,
-            spread: 0,
-            color: palette.shadow,
-        };
-        ui.painter().add(shadow.as_shape(rect, RADIUS));
-        ui.painter().rect(
-            rect,
-            RADIUS,
-            palette.raised,
-            Stroke::new(1.0, palette.hairline),
-            StrokeKind::Inside,
-        );
         self.header(ui, rect, session, palette, motion);
 
         let list = Rect::from_min_max(
@@ -323,13 +307,6 @@ impl Log {
             self.saved = saved;
         }
         let middle = rect.top() + 30.0;
-        ui.painter().text(
-            pos2(rect.left() + 20.0, middle),
-            Align2::LEFT_CENTER,
-            "Log",
-            theme::strong(17.0),
-            palette.ink,
-        );
         if session.samples.is_empty() {
             return;
         }
