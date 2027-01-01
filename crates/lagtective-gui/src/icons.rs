@@ -9,6 +9,7 @@ use eframe::egui::{
 };
 
 use crate::motion::{Motion, Spring, lerp, smoothstep};
+use crate::session::Recording;
 
 const WIDTH: f32 = 1.5;
 /// Radius of the corners of a box.
@@ -131,6 +132,25 @@ pub fn folder(painter: &Painter, c: Pos2, color: Color32) {
     ];
     let points = rounded(c, &outline, true);
     painter.add(Shape::closed_line(points, Stroke::new(WIDTH, color)));
+}
+
+/// Show a file where it is: a folder with an arrow out of it.
+pub fn show_in_folder(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(WIDTH, color);
+    let outline = [
+        (-0.5, 6.0, 0.0),
+        (-7.0, 6.0, CORNER),
+        (-7.0, -6.0, CORNER),
+        (-2.0, -6.0, 1.0),
+        (0.25, -3.5, 1.0),
+        (7.0, -3.5, CORNER),
+        (7.0, -1.25, 0.0),
+    ];
+    line(painter, c, &outline, 1.0, stroke);
+    let shaft = [(2.5, 6.25, 0.0), (7.0, 1.75, 0.0)];
+    line(painter, c, &shaft, 1.0, stroke);
+    let head = [(3.5, 1.75, 0.0), (7.0, 1.75, 1.0), (7.0, 5.25, 0.0)];
+    line(painter, c, &head, 1.0, stroke);
 }
 
 /// The settings: a gear.
@@ -378,26 +398,16 @@ pub fn run(painter: &Painter, c: Pos2, color: Color32, running: f32) {
     )));
 }
 
-/// What there is of a log on disk.
-#[derive(Clone, Copy, PartialEq)]
-pub enum SaveState {
-    Unsaved,
-    /// The file is added to.
-    Saving,
-    /// The file is complete.
-    Saved,
-}
-
-/// The icon for saving: an arrow into a tray until there is a file, then a page
-/// that gets a new line for each write, and a tick on it once it is complete.
-pub struct SaveIcon {
+/// The icon for recording: an arrow into a tray while it is off, a page that gets
+/// a new line for each write, and a tick on it once it is complete.
+pub struct RecordIcon {
     written: u64,
     /// How far the newest line has come.
     writing: Spring,
     tick: Spring,
 }
 
-impl Default for SaveIcon {
+impl Default for RecordIcon {
     fn default() -> Self {
         Self {
             written: 0,
@@ -407,15 +417,15 @@ impl Default for SaveIcon {
     }
 }
 
-impl SaveIcon {
+impl RecordIcon {
     /// Advance one frame. `written` counts the writes to the file, so nothing
     /// moves unless something was in fact written.
-    pub fn step(&mut self, state: SaveState, written: u64, motion: &Motion) -> (f32, f32) {
+    pub fn step(&mut self, state: Recording, written: u64, motion: &Motion) -> (f32, f32) {
         if written != self.written {
             self.written = written;
             self.writing.restart(0.0);
         }
-        let done = f64::from(u8::from(state == SaveState::Saved));
+        let done = f64::from(u8::from(state == Recording::Done));
         (
             self.writing.toward(1.0, motion, 0.5),
             self.tick.toward(done, motion, 0.45),
@@ -427,11 +437,11 @@ impl SaveIcon {
         painter: &Painter,
         c: Pos2,
         color: Color32,
-        state: SaveState,
+        state: Recording,
         (writing, tick): (f32, f32),
     ) {
         let stroke = Stroke::new(WIDTH, color);
-        if state == SaveState::Unsaved {
+        if state == Recording::Off {
             let shaft = [(0.0, -6.5, 0.0), (0.0, 1.5, 0.0)];
             line(painter, c, &shaft, 1.0, stroke);
             let head = [(-3.5, -2.0, 0.0), (0.0, 1.5, 1.5), (3.5, -2.0, 0.0)];
@@ -458,7 +468,7 @@ impl SaveIcon {
         painter.add(Shape::closed_line(outline, stroke));
         let fold = [(1.0, -7.5, 0.0), (1.0, -2.5, 2.0), (6.0, -2.5, 0.0)];
         line(painter, c, &fold, 1.0, stroke);
-        if state == SaveState::Saved {
+        if state == Recording::Done {
             let mark = [(-3.0, 2.0, 0.0), (-0.75, 4.25, 1.0), (3.25, 0.0, 0.0)];
             line(painter, c, &mark, tick, stroke);
             return;

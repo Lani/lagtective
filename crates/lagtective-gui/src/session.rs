@@ -20,6 +20,7 @@ use lagtective_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::instance::Wish;
 use crate::settings::Settings;
 use crate::stretches::{self, Insight};
 use crate::{recordings, sound};
@@ -63,13 +64,14 @@ pub struct Handover {
     pub host: String,
     pub settings: Settings,
     pub recording: PathBuf,
-    /// The file that the user saves to, if any.
-    saving_to: Option<PathBuf>,
     /// How many pings are left, if not all.
     left: Option<u64>,
     targets: Known,
     /// Whether to go on, or only to show what is there.
     pub live: bool,
+    /// What to show after that, if the program was started again.
+    #[serde(default)]
+    pub wish: Wish,
 }
 
 /// What is pinged, if that was found out already.
@@ -316,8 +318,22 @@ pub struct Session {
     messages: Option<Receiver<Message>>,
     stop: Arc<AtomicBool>,
     archive: Arc<Mutex<Archive>>,
+    /// Where a new recording goes.
+    folder: Option<PathBuf>,
     settings: Settings,
     ctx: Option<egui::Context>,
+}
+
+/// What there is of a session on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Recording {
+    /// Nothing, or not all of it, as it was stopped.
+    #[default]
+    Off,
+    /// Each ping is added to the file.
+    On,
+    /// The pings are over, and the file has all of them.
+    Done,
 }
 
 impl Deref for Session {
@@ -328,8 +344,8 @@ impl Deref for Session {
     }
 }
 
-/// The log of a session, and the file it is saved to. The background threads
-/// add to it, so that saving goes on while the window is hidden.
+/// The log of a session, and the file it is recorded in. The background threads
+/// add to it, so that recording goes on while the window is hidden.
 #[derive(Default)]
 struct Archive {
     /// In the order of the tracks.
@@ -342,17 +358,18 @@ struct Archive {
     losing: Vec<bool>,
     faults: Vec<Fault>,
     searches: u64,
-    file: Option<LogFile>,
-    path: Option<PathBuf>,
     /// Where to record to, once there is something to record.
     record_to: Option<PathBuf>,
-    recording: Option<LogFile>,
-    /// The file of the recording. It stays after the end.
+    /// The recording, while it is added to.
+    file: Option<LogFile>,
+    /// Where it is. It stays after the end, or if the user stopped recording.
     recorded: Option<PathBuf>,
+    /// How many of the entries are in it.
+    in_file: usize,
     /// There is a ping in it.
     pinged: bool,
     marks: Vec<Timestamp>,
-    /// Only write to the files, and keep nothing in memory.
+    /// Only write to the file, and keep nothing in memory.
     forget: bool,
     problem: Option<String>,
     ended: bool,
@@ -363,21 +380,13 @@ struct Archive {
 }
 
 impl Archive {
-    /// Add to the files of a session that was handed over.
+    /// Add to the recording of a session that was handed over.
     fn continued(handover: &Handover) -> Result<Self, String> {
-        let open = |path: &Path| LogFile::append(path).map_err(|e| e.to_string());
-        let file = handover.saving_to.as_deref().map(open).transpose();
-        let (file, problem) = match file {
-            Ok(file) => (file, None),
-            Err(e) => (None, Some(format!("Couldn’t save the log: {e}."))),
-        };
+        let file = LogFile::append(&handover.recording).map_err(|e| e.to_string())?;
         Ok(Self {
-            recording: Some(open(&handover.recording)?),
+            file: Some(file),
             recorded: Some(handover.recording.clone()),
             pinged: true,
-            path: handover.saving_to.clone().filter(|_| file.is_some()),
-            file,
-            problem,
             ..Self::default()
         })
     }
@@ -450,22 +459,15 @@ impl Archive {
         if let Some(path) = self.record_to.take() {
             self.record(path);
         }
-        let target = &self.targets[track];
-        if let Some(file) = &self.recording {
-            file.write(target, entries);
-            self.pinged |= entries.iter().any(|e| matches!(e, Entry::Probe(_)));
-            if let Some(problem) = file.problem() {
-                self.fail_recording(&problem);
-            }
-        }
-        let target = &self.targets[track];
-        if let Some(file) = &self.file {
-            file.write(target, entries);
-            // Once per moment, not once for each target.
-            self.written += u64::from(track == 0);
-            if let Some(problem) = file.problem() {
-                self.fail(problem);
-            }
+        let Some(file) = &self.file else { return };
+        file.write(&self.targets[track], entries);
+        let problem = file.problem();
+        self.in_file += entries.len();
+        self.pinged |= entries.iter().any(|e| matches!(e, Entry::Probe(_)));
+        // Once per moment, not once for each target.
+        self.written += u64::from(track == 0);
+        if let Some(problem) = problem {
+            self.fail(&problem);
         }
     }
 
@@ -490,76 +492,81 @@ impl Archive {
     /// Start a recording with what there is, and go on with it.
     fn record(&mut self, path: PathBuf) {
         let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-        match made.and_then(|()| self.copy_to(&path)) {
+        match made.and_then(|()| LogFile::create(&path)) {
             Ok(file) => {
-                self.pinged = self
-                    .entries
-                    .iter()
-                    .any(|(_, e)| matches!(e, Entry::Probe(_)));
-                self.recording = Some(file);
                 self.recorded = Some(path);
+                self.in_file = 0;
+                self.pinged = false;
+                self.catch_up(file);
             }
-            Err(e) => self.fail_recording(&e.to_string()),
+            Err(e) => self.fail(&e.to_string()),
         }
     }
 
-    fn fail_recording(&mut self, problem: &str) {
-        self.recording = None;
-        self.recorded = None;
-        self.problem = Some(format!("Couldn’t record: {problem}."));
+    /// Go on with the recording that was stopped, or else start one at `path`.
+    fn resume(&mut self, path: PathBuf) {
+        if self.state() != Recording::Off {
+            return;
+        }
+        // It may have been deleted or moved meanwhile.
+        match self.recorded.clone().filter(|path| path.exists()) {
+            Some(path) => match LogFile::append(&path) {
+                Ok(file) => self.catch_up(file),
+                Err(e) => self.fail(&e.to_string()),
+            },
+            None => self.record(path),
+        }
+        if self.ended {
+            self.close();
+        }
     }
 
-    fn copy_to(&self, path: &Path) -> io::Result<LogFile> {
-        let file = LogFile::create(path)?;
-        for (track, entry) in &self.entries {
+    /// Write what is missing in the file, and from now on also what is added.
+    fn catch_up(&mut self, file: LogFile) {
+        for (track, entry) in &self.entries[self.in_file..] {
             file.write(&self.targets[*track], std::slice::from_ref(entry));
+            self.pinged |= matches!(entry, Entry::Probe(_));
         }
-        Ok(file)
+        self.in_file = self.entries.len();
+        self.written += 1;
+        self.problem = None;
+        self.file = Some(file);
     }
 
-    /// Close the files.
+    fn close(&mut self) {
+        self.record_to = None;
+        let Some(file) = self.file.take() else { return };
+        if let Err(problem) = file.close() {
+            self.fail(&problem);
+        } else if !self.pinged
+            && let Some(path) = self.recorded.take()
+        {
+            // Nobody needs an empty one.
+            _ = std::fs::remove_file(path);
+        }
+    }
+
     fn end(&mut self) {
         self.ended = true;
         self.look_at_log(true);
-        if let Some(file) = self.recording.take() {
-            match file.close() {
-                Err(problem) => self.fail_recording(&problem),
-                // Nobody needs an empty one.
-                Ok(()) if !self.pinged => {
-                    if let Some(path) = self.recorded.take() {
-                        _ = std::fs::remove_file(path);
-                    }
-                }
-                Ok(()) => {}
-            }
-        }
-        if let Some(file) = self.file.take()
-            && let Err(problem) = file.close()
-        {
-            self.fail(problem);
-        }
+        self.close();
     }
 
-    /// Write what there is, and from now on also what is added.
-    fn save(&mut self, path: PathBuf) {
-        let file = match self.copy_to(&path) {
-            Ok(file) => file,
-            Err(e) => return self.fail(e.to_string()),
-        };
-        self.written += 1;
-        self.path = Some(path);
-        self.problem = None;
-        if !self.ended {
-            self.file = Some(file);
-        } else if let Err(problem) = file.close() {
-            self.fail(problem);
-        }
-    }
-
-    fn fail(&mut self, problem: String) {
+    fn fail(&mut self, problem: &str) {
         self.file = None;
-        self.path = None;
-        self.problem = Some(format!("Couldn’t save the log: {problem}."));
+        self.recorded = None;
+        self.in_file = 0;
+        self.problem = Some(format!("Couldn’t record: {problem}."));
+    }
+
+    fn state(&self) -> Recording {
+        if self.file.is_some() || self.record_to.is_some() {
+            Recording::On
+        } else if self.ended && self.recorded.is_some() && self.in_file >= self.entries.len() {
+            Recording::Done
+        } else {
+            Recording::Off
+        }
     }
 }
 
@@ -586,7 +593,7 @@ impl Marker {
     }
 }
 
-/// Pings that are only written to files, for when there is no window.
+/// Pings that are only written to a file, for when there is no window.
 pub struct Background {
     pub marker: Marker,
     thread: Option<thread::JoinHandle<()>>,
@@ -628,7 +635,7 @@ impl Background {
         (archive.marks.len(), archive.problem.clone())
     }
 
-    /// Stop, and wait until everything is in the files.
+    /// Stop, and wait until everything is in the file.
     pub fn stop(&mut self) {
         self.marker.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
@@ -642,19 +649,19 @@ fn lock(archive: &Mutex<Archive>) -> MutexGuard<'_, Archive> {
 }
 
 impl Session {
-    /// `host` is what [`parse_hosts`] made of it. It is recorded in the folder
-    /// `record_in`, if there is one.
+    /// `host` is what [`parse_hosts`] made of it. Recordings go to `folder`, by
+    /// themselves if the settings say so.
     pub fn start(
         host: String,
         settings: &Settings,
-        record_in: Option<&Path>,
+        folder: Option<&Path>,
         ctx: &egui::Context,
     ) -> Self {
         let config = settings.config();
         let mut session = Self::idle(host, config, Instant::now(), ZonedDateTime::now());
-        if let Some(dir) = record_in {
-            let path = recordings::new_path(dir, &session.host, &session.started);
-            lock(&session.archive).record_to = Some(path);
+        session.folder = folder.map(Path::to_owned);
+        if settings.record {
+            lock(&session.archive).record_to = session.new_path();
         }
         session.run(settings, settings.count, Known::default(), ctx);
         session
@@ -740,7 +747,9 @@ impl Session {
         archive.log = log;
         archive.look_at_log(false);
         archive.searches = 1;
+        archive.in_file = archive.entries.len();
         *lock(&session.archive) = archive;
+        session.folder = handover.recording.parent().map(Path::to_owned);
         session.run(&handover.settings, count, known, ctx);
         Ok(session)
     }
@@ -750,6 +759,8 @@ impl Session {
     pub fn hand_over(&mut self) -> Option<Handover> {
         self.update();
         self.close();
+        // If recording was stopped just now.
+        self.record_now();
         let archive = lock(&self.archive);
         let routers = self
             .tracks
@@ -759,13 +770,13 @@ impl Session {
             host: self.host.clone(),
             settings: self.settings.clone(),
             recording: archive.recorded.clone()?,
-            saving_to: archive.path.clone(),
             left: self.left(),
             targets: Known {
                 hosts: self.hosts().map(|t| t.address).collect(),
                 routers: routers.collect(),
             },
             live: self.left() != Some(0),
+            wish: Wish::default(),
         })
     }
 
@@ -776,25 +787,49 @@ impl Session {
         self.config.count.map(|count| count.saturating_sub(done))
     }
 
+    /// A file for a recording of this. `None` if there is no place for it.
+    fn new_path(&self) -> Option<PathBuf> {
+        let folder = self.folder.as_deref()?;
+        Some(recordings::new_path(folder, &self.host, &self.started))
+    }
+
+    /// Where a recording goes that is started later.
+    pub fn set_folder(&mut self, folder: Option<&Path>) {
+        self.folder = folder.map(Path::to_owned);
+    }
+
     /// Record from now on, with what there is already. It may be going on.
-    pub fn record_in(&self, dir: &Path) {
-        let mut archive = lock(&self.archive);
-        if archive.recorded.is_none() && archive.record_to.is_none() && !archive.ended {
-            archive.record(recordings::new_path(dir, &self.host, &self.started));
+    pub fn record_now(&self) {
+        if let Some(path) = self.new_path() {
+            lock(&self.archive).resume(path);
         }
+    }
+
+    /// Start or stop recording, as the user wants it. On another thread, as
+    /// there can be a day of pings to write.
+    pub fn set_recording(&self, on: bool, ctx: &egui::Context) {
+        let (archive, path, ctx) = (self.archive.clone(), self.new_path(), ctx.clone());
+        thread::spawn(move || {
+            let mut archive = lock(&archive);
+            match path {
+                _ if !on => archive.close(),
+                Some(path) => archive.resume(path),
+                None => archive.fail("there is no folder for it"),
+            }
+            drop(archive);
+            ctx.request_repaint();
+        });
     }
 
     /// Whether it is in a file, or there is nothing to lose.
     pub fn is_safe(&self) -> bool {
-        let archive = lock(&self.archive);
         matches!(self.phase, Phase::Opened(_))
             || self.samples.is_empty()
-            || archive.recorded.is_some()
-            || archive.path.is_some()
+            || lock(&self.archive).state() != Recording::Off
     }
 
-    /// The file of the recording.
-    pub fn recording(&self) -> Option<PathBuf> {
+    /// The file of the recording, or the log that was opened.
+    pub fn file(&self) -> Option<PathBuf> {
         lock(&self.archive).recorded.clone()
     }
 
@@ -834,6 +869,7 @@ impl Session {
             messages: None,
             stop: Arc::default(),
             archive: Arc::default(),
+            folder: None,
             settings: Settings::default(),
             ctx: None,
         }
@@ -868,6 +904,7 @@ impl Session {
         let summary = describe(&started, &end, &faults, others);
         let show_dates = started.date() != end.date();
         let mut session = Self::idle(host, Config::default(), Instant::now(), started);
+        lock(&session.archive).recorded = Some(path.to_owned());
         session.verdict = Some(Arc::new(Judge::read(&log)));
         session.tracks = tracks;
         session.faults = faults;
@@ -960,48 +997,32 @@ impl Session {
         (shared.0 < shared.1).then_some(shared)
     }
 
-    /// Ask where to save the log. The rest of the session is added as well.
-    pub fn ask_where_to_save(&self, ctx: &egui::Context) {
-        // Not every system allows a colon in a name.
-        let host = self.host.replace(':', "-");
-        let name = format!(
-            "lagtective {host} {}.csv",
-            self.started.strftime("%Y-%m-%d %H.%M")
-        );
-        let (archive, ctx) = (self.archive.clone(), ctx.clone());
-        thread::spawn(move || {
-            let dialog = rfd::FileDialog::new()
-                .set_title("Save log")
-                .set_file_name(name)
-                .add_filter("Log (CSV)", &["csv"]);
-            if let Some(path) = dialog.save_file() {
-                lock(&archive).save(path);
-                ctx.request_repaint();
-            }
-        });
-    }
-
-    /// The file that holds the log, if it is saved, and how many times it was
-    /// written to. `None` for a moment while the background thread is at it.
-    pub fn saved(&self) -> Option<(Option<PathBuf>, u64)> {
+    /// What is recorded, where, and how many times the file was written to. `None`
+    /// for a moment while a background thread is at it.
+    pub fn recording(&self) -> Option<(Recording, Option<PathBuf>, u64)> {
         let archive = self.archive.try_lock().ok()?;
-        Some((archive.path.clone(), archive.written))
+        Some((archive.state(), archive.recorded.clone(), archive.written))
     }
 
+    /// As the background thread does after the last ping.
     #[cfg(test)]
-    pub fn save_to(&self, path: PathBuf) {
-        lock(&self.archive).save(path);
+    pub fn end_log(&self) {
+        lock(&self.archive).end();
     }
 
     /// Write one more line to the file, as a finished ping does.
     #[cfg(test)]
     pub fn write_more(&self) {
-        let time = self.started.timestamp();
-        lock(&self.archive).add(0, vec![Entry::Skipped { time, probes: 1 }]);
+        let probe = lagtective_core::Probe {
+            seq: 1,
+            time: self.started.timestamp(),
+            result: ProbeResult::Lost { certain: true },
+        };
+        lock(&self.archive).add(0, vec![Entry::Probe(probe)]);
     }
 
-    /// Why saving failed. Reported once.
-    pub fn save_problem(&self) -> Option<String> {
+    /// Why recording failed. Reported once.
+    pub fn record_problem(&self) -> Option<String> {
         self.archive.try_lock().ok()?.problem.take()
     }
 
@@ -1009,10 +1030,7 @@ impl Session {
     pub fn close(&mut self) {
         self.stop();
         let deadline = Instant::now() + Duration::from_secs(2);
-        let is_open = || {
-            let archive = lock(&self.archive);
-            archive.file.is_some() || archive.recording.is_some()
-        };
+        let is_open = || lock(&self.archive).file.is_some();
         while is_open() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
@@ -1848,34 +1866,71 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_log_can_be_opened() {
-        let path = temp("saved");
-        let mut session = start(&Settings::default());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while session.samples.len() < 2 && Instant::now() < deadline {
-            session.update();
-            // Saved halfway: the file gets what came before and after.
-            if session.samples.len() == 1 && lock(&session.archive).path.is_none() {
-                lock(&session.archive).save(path.clone());
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        session.close();
-        assert_eq!(lock(&session.archive).path.as_ref(), Some(&path));
-        assert!(session.save_problem().is_none());
+    fn recording_can_be_stopped_and_goes_on_without_a_hole() {
+        let dir = temp("paused").with_extension("");
+        let ctx = egui::Context::default();
+        let settings = Settings {
+            interval: Duration::from_millis(50),
+            routers: false,
+            record: false,
+            ..Settings::default()
+        };
+        let mut session = Session::start("127.0.0.1".into(), &settings, Some(&dir), &ctx);
+        let pings = |session: &mut Session, count: usize| {
+            wait_for("pings", || {
+                session.update();
+                session.samples.len() >= count
+            });
+        };
+        let state = |session: &Session| lock(&session.archive).state();
+        pings(&mut session, 3);
+        assert_eq!((state(&session), files(&dir)), (Recording::Off, 0));
+        assert!(!session.is_safe());
 
-        let opened = Session::open(&path);
+        session.set_recording(true, &ctx);
+        wait_for("recording", || state(&session) == Recording::On);
+        session.set_recording(false, &ctx);
+        wait_for("stop", || state(&session) == Recording::Off);
+        let path = session.file().unwrap();
+        let part = Session::open(&path).unwrap().samples.len();
+        assert!(part >= 3);
+        pings(&mut session, part + 3);
+        assert_eq!(Session::open(&path).unwrap().samples.len(), part);
+
+        // It gets what it missed, in the same file, also once the pings are over.
+        session.record_now();
+        pings(&mut session, part + 6);
+        session.set_recording(false, &ctx);
+        wait_for("stop", || state(&session) == Recording::Off);
+        pings(&mut session, part + 12);
+        session.close();
+        wait_for("end", || lock(&session.archive).ended);
+        assert!(!session.is_safe());
+        session.record_now();
+        assert_eq!(state(&session), Recording::Done);
+        assert!(session.is_safe() && session.record_problem().is_none());
+
         let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let opened = opened.unwrap();
+        let opened = Session::open(&path).unwrap();
+        assert_eq!(files(&dir), 1);
         assert!(text.contains(",stop,"), "{text}");
         assert_eq!(opened.host, "127.0.0.1");
-        assert_eq!((opened.stats.sent, opened.stats.received), (2, 2));
-        assert!((opened.samples[1].sent - opened.samples[0].sent - 1.0).abs() < 0.2);
+        let sent: Vec<_> = opened.samples.iter().map(|s| s.seq).collect();
+        let all: Vec<_> = (1..=sent.len() as u64).collect();
+        assert_eq!(sent, all);
+        assert!(sent.len() >= part + 12);
         let Phase::Opened(summary) = &opened.phase else {
             panic!()
         };
         assert!(summary.contains("No outages"), "{summary}");
+
+        // One that was deleted is written again as a whole.
+        std::fs::remove_file(&path).unwrap();
+        lock(&session.archive).in_file -= 1;
+        session.record_now();
+        let again = Session::open(&session.file().unwrap()).unwrap();
+        assert_eq!(again.samples.len(), sent.len());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -1894,7 +1949,6 @@ mod tests {
     #[test]
     fn pings_can_be_handed_over() {
         let dir = temp("handover").with_extension("");
-        let own = temp("handover-own");
         let ctx = egui::Context::default();
         let settings = Settings {
             interval: Duration::from_millis(50),
@@ -1907,7 +1961,8 @@ mod tests {
             first.update();
             first.samples.len() >= 10
         });
-        lock(&first.archive).save(own.clone());
+        // Stopped at the last moment, but the other one needs all of it.
+        lock(&first.archive).close();
         first.marker().mark();
         // The key is still down.
         first.marker().mark();
@@ -1945,14 +2000,10 @@ mod tests {
         let in_order = |a: &Sample, b: &Sample| a.sent < b.sent && a.seq < b.seq;
         assert!(second.samples.windows(2).all(|s| in_order(&s[0], &s[1])));
 
-        // Both files have all of it.
-        for path in [&second.recording().unwrap(), &own] {
-            let log = Session::open(path).unwrap();
-            assert_eq!((log.samples.len(), log.marks.len()), (60, 2));
-        }
+        let log = Session::open(&second.file().unwrap()).unwrap();
+        assert_eq!((log.samples.len(), log.marks.len()), (60, 2));
         assert_eq!(files(&dir), 1);
         std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::remove_file(&own).unwrap();
     }
 
     #[test]
@@ -2120,11 +2171,15 @@ mod tests {
     }
 
     #[test]
-    fn saving_where_it_is_not_possible_is_reported() {
-        let session = Session::recorded("example.com", &[Some(1.0)]);
-        lock(&session.archive).save(std::env::temp_dir());
-        assert!(session.save_problem().is_some());
-        assert!(lock(&session.archive).path.is_none());
+    fn recording_where_it_is_not_possible_is_reported() {
+        let file = temp("no-folder");
+        std::fs::write(&file, "").unwrap();
+        let mut session = Session::recorded("example.com", &[Some(1.0)]);
+        session.set_folder(Some(&file));
+        session.record_now();
+        std::fs::remove_file(&file).unwrap();
+        assert!(session.record_problem().is_some());
+        assert!(session.file().is_none());
     }
 
     #[test]

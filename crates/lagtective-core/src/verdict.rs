@@ -48,6 +48,20 @@ const LEAST_LOSS: f64 = 0.01;
 /// moments.
 const RARE: u64 = 200;
 
+/// Jitter in ms below which a connection is steady. A rule of thumb.
+const STEADY: f64 = 10.0;
+/// Jitter in ms from which calls suffer, by Microsoft's measure for them, which
+/// is the same average. For games no limit is proven.
+const UNEVEN: f64 = 30.0;
+
+/// How good the jitter is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Steadiness {
+    Steady,
+    Fairly,
+    Uneven,
+}
+
 /// A part of the way, between two routers. Without `after` it begins at this
 /// computer, and without `before` it ends at the hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1014,7 +1028,8 @@ impl Verdict {
         match self.conclusion {
             Conclusion::Nothing if self.is_learning() => "Learning what is usual".to_owned(),
             Conclusion::Nothing if self.moments == 0 => "Nothing to tell yet".to_owned(),
-            Conclusion::Nothing if running => "No problems so far".to_owned(),
+            Conclusion::Nothing if running && !self.is_uneven() => "No problems so far".to_owned(),
+            Conclusion::Nothing if self.is_uneven() => "Uneven latency".to_owned(),
             Conclusion::Nothing if self.is_early() => "Too few pings to tell".to_owned(),
             Conclusion::Nothing => "No problems found".to_owned(),
             Conclusion::TooFew => "A problem, but not clear where".to_owned(),
@@ -1062,6 +1077,11 @@ impl Verdict {
                 format!("The first {ENOUGH} pings show what your connection is like.")
             }
             Conclusion::Nothing if self.moments == 0 => "Pings are needed first.".to_owned(),
+            Conclusion::Nothing if self.is_uneven() => format!(
+                "It changes by {:.0} ms from one ping to the next, on average. \
+                 Calls can suffer from that, and maybe games.",
+                self.jitter.unwrap_or_default()
+            ),
             Conclusion::Nothing if self.is_early() => "Too early to rule anything out.".to_owned(),
             Conclusion::Nothing => {
                 let small: usize = self.places.iter().map(|f| f.small).sum();
@@ -1179,6 +1199,36 @@ impl Verdict {
             (0, n @ 1..) if self.hosts > 1 => format!("{n}, never all hosts"),
             (lost, _) => format!("{lost} of {}", self.moments),
         })
+    }
+
+    /// How good the jitter is, once it is known.
+    pub fn steadiness(&self) -> Option<Steadiness> {
+        Some(match self.jitter? {
+            ms if ms < STEADY => Steadiness::Steady,
+            ms if ms < UNEVEN => Steadiness::Fairly,
+            _ => Steadiness::Uneven,
+        })
+    }
+
+    fn is_uneven(&self) -> bool {
+        self.steadiness() == Some(Steadiness::Uneven)
+    }
+
+    /// "0.6 ms, steady"
+    pub fn jitter_text(&self) -> Option<String> {
+        let rating = match self.steadiness()? {
+            Steadiness::Steady => "steady",
+            Steadiness::Fairly => "fairly steady",
+            Steadiness::Uneven => "uneven",
+        };
+        let ms = self.jitter?;
+        // Rounded so that it never contradicts the word.
+        let ms = if ms < STEADY {
+            format!("{:.1}", (ms * 10.0).floor() / 10.0)
+        } else {
+            format!("{:.0}", ms.floor())
+        };
+        Some(format!("{ms} ms, {rating}"))
     }
 
     /// How much longer to ping until the jitter is known.
@@ -1455,6 +1505,29 @@ mod tests {
         way.add(300, &[0.0, 35.0, 35.0, 35.0]);
         way.add(900, &CALM);
         assert_eq!(way.judge().places[1].text(), "1 slow time");
+    }
+
+    #[test]
+    fn jitter_is_rated() {
+        // Each goes up and down by this much, which is usual here.
+        let jitter = |ms: f32| {
+            let mut way = Way::new(2, 2);
+            for i in 0..320 {
+                let now = if i % 2 == 0 { 0.0 } else { ms };
+                way.ping(&[Some(1.0), Some(4.0), Some(9.0 + now), Some(14.0 + now)]);
+            }
+            way.judge()
+        };
+        let text = |ms| jitter(ms).jitter_text().unwrap();
+        assert_eq!(text(2.0), "2.0 ms, steady");
+        assert_eq!(text(9.97), "9.9 ms, steady");
+        assert_eq!(text(10.5), "10 ms, fairly steady");
+        assert_eq!(text(29.9), "29 ms, fairly steady");
+        assert_eq!(text(40.0), "40 ms, uneven");
+        assert_eq!(jitter(2.0).headline(true), "No problems so far");
+        // It would not be true that there is no problem.
+        assert_eq!(jitter(40.0).headline(true), "Uneven latency");
+        assert!(jitter(40.0).reason(true).contains("by 40 ms"));
     }
 
     #[test]

@@ -33,28 +33,34 @@ than one: if only one of them has a problem, your connection is fine.
 - **The graph** shows the latency over time.
 - **The rows** below it show which part of the way was slow. They appear after a few
   seconds, when the routers are found. In a low window there is only room for the text.
-- **The log** lists every ping, the newest first.
+- **The verdict** beside the graph sums up all pings: where the trouble is, and how sure that
+  is. It needs some minutes to be sure. See [The verdict](@/manual/verdict.md).
+- **The log**, in the tab next to it, lists every ping, the newest first.
 
-Let it run while you play or work. When it lags, look at what the rows say. See
-[Graph and rows](@/manual/reading.md).
+Let it run while you play or work, also [without its window](@/manual/game-mode.md). When it lags, look at what the verdict and the
+rows say. See [Graph and rows](@/manual/reading.md).
 
-Closing the app or starting anew throws the pings away, unless you
-[save them](@/manual/logs.md).
+Everything you ping is [recorded](@/manual/game-mode.md#recordings) by itself, and listed on the start screen for 30 days. You can
+turn that off, or choose the folder, in the [settings](@/manual/settings.md).
 
 ## Keys {#keys}
 
 | Key | What it does |
 |---|---|
 | <kbd>Enter</kbd> | Start, in the host field |
-| <kbd>Esc</kbd> | Back to live, and then stop |
+| <kbd>Esc</kbd> | Back to live, then stop, and then go to the start screen |
+| <kbd>Ctrl</kbd> <kbd>G</kbd> | [Game mode](@/manual/game-mode.md) |
+| <kbd>Ctrl</kbd> <kbd>F8</kbd> | Mark lag, in any program |
 | <kbd>Ctrl</kbd> <kbd>L</kbd> | Go to the host field |
 | <kbd>Ctrl</kbd> <kbd>O</kbd> | Open a saved log |
 | <kbd>Ctrl</kbd> <kbd>,</kbd> | Open the [settings](@/manual/settings.md) |
 | <kbd>Delete</kbd> | Remove the suggested host that is selected |
 | <kbd>←</kbd> <kbd>→</kbd> | Previous or next ping |
-| <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> | Previous or next spike or loss |
+| <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> | Previous or next spike, loss or mark |
 
 The theme follows your system unless you pick one at the top right. If your system asks
 for reduced motion, the app does not animate.
 
 To start right away, give the host on the command line, as in `lagtective example.com`.
+Only one Lagtective runs at a time: starting it again brings its window to the front, and
+shows the host that you give.

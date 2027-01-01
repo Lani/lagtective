@@ -8,9 +8,11 @@ use std::thread::{self, JoinHandle};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(test)]
+use windows_sys::Win32::UI::Shell::NIN_BALLOONSHOW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -27,11 +29,14 @@ use super::{Choice, Choices, Status, menu};
 const ON_ICON: u32 = WM_APP + 1;
 /// The status changed.
 const SHOW: u32 = WM_APP + 2;
+/// There is something to tell.
+const TELL: u32 = WM_APP + 3;
 
 /// What belongs to the thread of the icon.
 struct Own {
     choices: Choices,
     status: Arc<Mutex<Status>>,
+    message: Arc<Mutex<Message>>,
     icon: HICON,
     /// Sent when the taskbar starts anew, and all icons are gone.
     taskbar: u32,
@@ -44,12 +49,16 @@ impl Own {
     }
 }
 
+/// The title and the text of a notification.
+type Message = (String, String);
+
 thread_local!(static OWN: RefCell<Option<Own>> = const { RefCell::new(None) });
 
 pub struct Tray {
     /// A window, as a number because pointers stay on their thread.
     window: isize,
     status: Arc<Mutex<Status>>,
+    message: Arc<Mutex<Message>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -58,7 +67,8 @@ impl Tray {
     pub fn start(choices: Choices) -> Result<Self, String> {
         let (tx, rx) = channel();
         let status = Arc::<Mutex<Status>>::default();
-        let shared = status.clone();
+        let message = Arc::<Mutex<Message>>::default();
+        let shared = (status.clone(), message.clone());
         let thread = thread::spawn(move || {
             let window = create(choices, shared);
             let there = window.filter(|w| notify(*w, NIM_ADD));
@@ -78,6 +88,7 @@ impl Tray {
             Ok(Some(window)) => Ok(Self {
                 window,
                 status,
+                message,
                 thread: Some(thread),
             }),
             _ => Err("Windows did not show an icon in the taskbar".to_owned()),
@@ -88,6 +99,15 @@ impl Tray {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
         // SAFETY: takes no pointers. Fails if the window is gone.
         unsafe { PostMessageW(self.window as HWND, SHOW, 0, 0) };
+    }
+
+    /// Show a notification for some seconds. Windows leaves it out if the user
+    /// does not want to be disturbed.
+    pub fn tell(&self, title: &str, text: &str) {
+        *self.message.lock().unwrap_or_else(PoisonError::into_inner) =
+            (title.to_owned(), text.to_owned());
+        // SAFETY: takes no pointers. Fails if the window is gone.
+        unsafe { PostMessageW(self.window as HWND, TELL, 0, 0) };
     }
 }
 
@@ -106,7 +126,18 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-fn create(choices: Choices, status: Arc<Mutex<Status>>) -> Option<HWND> {
+/// As much as there is room for. The last one stays zero.
+fn fill(to: &mut [u16], text: &str) {
+    let room = to.len() - 1;
+    for (to, from) in to[..room].iter_mut().zip(text.encode_utf16()) {
+        *to = from;
+    }
+}
+
+fn create(
+    choices: Choices,
+    (status, message): (Arc<Mutex<Status>>, Arc<Mutex<Message>>),
+) -> Option<HWND> {
     let name = wide("Lagtective tray");
     // SAFETY: the names outlive the calls, and `on_message` has the signature
     // that Windows expects.
@@ -114,6 +145,7 @@ fn create(choices: Choices, status: Arc<Mutex<Status>>) -> Option<HWND> {
         let own = Own {
             choices,
             status,
+            message,
             icon: load_icon(),
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         };
@@ -188,6 +220,10 @@ fn load_icon() -> HICON {
 
 /// Add, change or remove the icon.
 fn notify(window: HWND, what: u32) -> bool {
+    send(window, what, None)
+}
+
+fn send(window: HWND, what: u32, message: Option<&Message>) -> bool {
     OWN.with_borrow(|own| {
         let Some(own) = own else { return false };
         let mut data = NOTIFYICONDATAW {
@@ -199,14 +235,13 @@ fn notify(window: HWND, what: u32) -> bool {
             hIcon: own.icon,
             ..Default::default()
         };
-        let text = format!("Lagtective\n{}", own.status().text);
-        // The last one stays zero.
-        let room = data.szTip.len() - 1;
-        for (to, from) in data.szTip[..room]
-            .iter_mut()
-            .zip(text.trim_end().encode_utf16())
-        {
-            *to = from;
+        let text = format!("Lagtective\n{}", own.status().tooltip());
+        fill(&mut data.szTip, text.trim_end());
+        if let Some((title, text)) = message {
+            data.uFlags |= NIF_INFO;
+            data.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+            fill(&mut data.szInfoTitle, title);
+            fill(&mut data.szInfo, text);
         }
         // SAFETY: `data` is filled in and says how large it is.
         unsafe { Shell_NotifyIconW(what, &data) != 0 }
@@ -251,7 +286,7 @@ fn choose(window: HWND) -> Option<Choice> {
 }
 
 extern "system" fn on_message(window: HWND, kind: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let send = |choice| {
+    let choose_this = |choice| {
         OWN.with_borrow(|own| {
             if let Some(own) = own {
                 _ = own.choices.send(choice);
@@ -260,16 +295,25 @@ extern "system" fn on_message(window: HWND, kind: u32, w: WPARAM, l: LPARAM) -> 
     };
     match kind {
         ON_ICON => match l as u32 {
-            WM_LBUTTONUP => send(Choice::Open),
+            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => choose_this(Choice::Open),
+            #[cfg(test)]
+            NIN_BALLOONSHOW => TOLD.store(true, std::sync::atomic::Ordering::Relaxed),
             WM_RBUTTONUP | WM_CONTEXTMENU => {
                 if let Some(choice) = choose(window) {
-                    send(choice);
+                    choose_this(choice);
                 }
             }
             _ => {}
         },
         SHOW => {
             notify(window, NIM_MODIFY);
+        }
+        TELL => {
+            let message = OWN.with_borrow(|own| {
+                let message = own.as_ref()?.message.lock();
+                Some(message.unwrap_or_else(PoisonError::into_inner).clone())
+            });
+            send(window, NIM_MODIFY, message.as_ref());
         }
         WM_CLOSE => {
             notify(window, NIM_DELETE);
@@ -294,4 +338,17 @@ extern "system" fn on_message(window: HWND, kind: u32, w: WPARAM, l: LPARAM) -> 
         }
     }
     0
+}
+
+#[cfg(test)]
+static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn try_notification(title: &str, text: &str) {
+    let (tx, _choices) = channel();
+    let tray = Tray::start(tx).unwrap();
+    tray.tell(title, text);
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let told = TOLD.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(told, "Windows did not show it. Is “Do not disturb” on?");
 }

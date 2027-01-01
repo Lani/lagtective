@@ -92,6 +92,8 @@ impl System {
 
 type Open = unsafe extern "system" fn(u32, *const c_void, *mut u32, *mut HANDLE) -> u32;
 type Close = unsafe extern "system" fn(HANDLE, *const c_void) -> u32;
+/// Any function, as it is found.
+type Found = unsafe extern "system" fn() -> isize;
 type Free = unsafe extern "system" fn(*const c_void);
 type Query = unsafe extern "system" fn(
     HANDLE,
@@ -131,15 +133,15 @@ impl Wifi {
                 find(c"WlanCloseHandle"),
             );
             if let (Some(open), Some(query), Some(free), Some(close)) = functions {
-                let open: Open = std::mem::transmute(open);
+                let open = std::mem::transmute::<Found, Open>(open);
                 let (mut version, mut handle) = (0, null_mut());
                 if open(2, null(), &mut version, &mut handle) == 0 {
                     return Some(Self {
                         library,
                         handle,
-                        query: std::mem::transmute::<_, Query>(query),
-                        free: std::mem::transmute::<_, Free>(free),
-                        close: std::mem::transmute::<_, Close>(close),
+                        query: std::mem::transmute::<Found, Query>(query),
+                        free: std::mem::transmute::<Found, Free>(free),
+                        close: std::mem::transmute::<Found, Close>(close),
                     });
                 }
             }

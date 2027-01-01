@@ -1,21 +1,23 @@
-# Builds the website, and publishes it from main to
-# https://apps.lani78.com/lagtective/
+# Builds the website, and publishes it to https://apps.lani78.com/lagtective/
+# with each release. A change on main does not, as it may be about something that
+# is not released yet. To publish a correction, start this by hand.
 name: Website
 
 on:
   pull_request:
-    paths: &paths
+    paths:
       - 'site/**'
       - 'crates/lagtective-gui/assets/**'
       - 'CHANGELOG.md'
       - '.github/workflows/site.yml'
-  push:
-    branches: [main]
-    paths: *paths
   release:
     types: [published]
-  # Also for publishing it again by hand.
   workflow_dispatch:
+    inputs:
+      from:
+        description: Branch or tag with the website to publish
+        default: main
+        required: true
 
 permissions:
   contents: read
@@ -25,16 +27,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A release runs on its tag, but only main may publish. So start again there.
+  # A release runs on its tag, but only main may publish. So start again there,
+  # with the website as it was released.
   after-release:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main --field from="$TAG"
 
   build:
     if: github.event_name != 'release'
@@ -43,12 +47,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty for a pull request, which takes its own.
+          ref: ${{ inputs.from }}
       - name: Get Zola
         run: |
           gh release download v0.23.6 --repo getzola/zola --pattern '*x86_64-unknown-linux-gnu.tar.gz'
           sudo tar xzf zola-*.tar.gz -C /usr/local/bin zola
       - name: Get the releases and licenses
-        run: site/prepare.py
+        run: site/prepare.py ${{ github.event_name != 'pull_request' && '--publish' || '' }}
       - run: zola --root site build
       - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'

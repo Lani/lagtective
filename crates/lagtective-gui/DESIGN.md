@@ -127,8 +127,9 @@ out in [src/stretches.rs](src/stretches.rs).
 ## The panel
 
 Beside the graph ([src/panel.rs](src/panel.rs)), with two tabs: **Verdict**, which
-is in front, and **Log**. The tab stays the same for the next session. Save and
-copy belong to the log, so they are only there.
+is in front, and **Log**. The tab stays the same for the next session. The
+buttons that show the file, record and copy belong to the log, so they are only there. The
+one for the file is the first from the left, as it is not always there.
 
 The verdict ([src/verdict.rs](src/verdict.rs)) is about all pings, and the text
 under the large number only about one moment. Do not say the same in both.
@@ -138,7 +139,10 @@ under the large number only about one moment. Do not say the same in both.
   and connection. Each row is there from the start, so that nothing moves.
 - What is not known yet says what it needs: "Needs 4 more min", rounded, as a
   number that counts down draws the eye.
-- Only trouble has colour: `slow_text` for spikes and `lost` for losses. What only
+- Jitter has a dot of 8 before it and a word behind it, as few know what is good:
+  `Palette::rating` from the latency colours. The word says the same as the dot, and the
+  tooltip gives the limits.
+- Of the texts, only trouble has colour: `slow_text` for spikes and `lost` for losses. What only
   one ping showed is `muted`, as it is no more than a hint.
 - A row with an arrow goes to its worst moment in the graph, and the next click to
   the next one.
@@ -146,6 +150,15 @@ under the large number only about one moment. Do not say the same in both.
   word a conclusion here, or stronger than it is.
 - In a low panel, the rows follow the text right away, so that one is cut off and
   shows that there are more.
+
+## The top of the window
+
+- The host field with Start or Stop is at the left. At the right is what is about the
+  whole window: "Game mode" or home, open, settings and the theme.
+- What is about the view goes above the graph. So "Game mode" is not there.
+- "Game mode" is there while pinging, and home once that has stopped. They share the
+  place left of the folder, so nothing else moves. "Game mode" is an icon if its name does
+  not fit. Below 560 wide it takes the place of the theme switch, so that the field has room.
 
 ## Looking at a moment
 
@@ -168,15 +181,14 @@ under the large number only about one moment. Do not say the same in both.
 - A mark is a flag: in the graph at the top of a thin pole, in the log as a row of
   its own between the pings. Flags are `muted`, and `ink` while they are looked at.
   They are the user's, not the network's, so they have no colour.
-- "Mark lag" is a flag next to the spike buttons, and "Game mode" is at the left
-  above the graph, both only while pinging. Below 580 wide the latter is an icon too.
+- "Mark lag" is a flag next to the spike buttons, only while pinging.
 - Pointing at a mark or pinning it puts its answer under the large number: "Lag
   marked 21:14:03 · +85 ms before hop 1, 4 s earlier". A new one shows its answer
   for 10 seconds.
 
 ## Recordings
 
-On the start screen below the suggestions, as wide as the host field, which moves
+On the start screen 50 below the suggestions, as wide as the host field, which moves
 up for them. Without any there is nothing, not even the title. Rows are 46 high
 with radius 14: day, time and length in `strong` 14, the hosts below in 12.5
 `muted`, and marks and outages at the right. The bookmark keeps one, and is filled
@@ -246,7 +258,7 @@ Reuse these from [src/widgets.rs](src/widgets.rs) before making a new one:
   it gets the focus by keyboard.
 - `Link`: a word or an icon in a line of text that opens a web page. Underlined,
   and `muted` like the text around it.
-- `IconButton`: actions whose icon is enough, such as open, copy and save. Always
+- `IconButton`: actions whose icon is enough, such as open, copy and record. Always
   with a tooltip. Its `Surface` is `Hover` in a panel header, `Tonal` next to
   other controls such as the spike buttons, and `Floating` for "Back to newest", which is there whenever the log
   is not at the top, whatever moved it. Set `disabled` if there is nothing to do.
@@ -262,10 +274,11 @@ boxes, about 3 for pages and trays. Draw lines through its helpers, as egui's
 own have flat ends and sharp corners. An icon without a visible label needs a
 tooltip.
 
-An icon may move to say that something happened, never on a loop. The save icon
-is an arrow into a tray, then a page that gets one new line for each write to
-the file, so it rests when nothing is written. It gets a tick when the file is
-complete. The copy icon turns into a tick for a moment. The waves of the live
+An icon may move to say that something happened, never on a loop. The record
+icon is an arrow into a tray while nothing is recorded, and a page that gets one new
+line for each write to the file, so it rests when nothing is written. It gets a tick
+when the pings are over and the file is complete; then there is nothing to click. The
+plain folder opens a log, and the one with an arrow shows a file where it is. The copy icon turns into a tick for a moment. The waves of the live
 icon spread once per reply, like the echo in the graph it goes back to.
 
 **A new control must:**
@@ -299,6 +312,8 @@ put a dialog on top of another: go to a page and back.
   in `text` 12.5 `muted`, and the control at the right, 36 high.
 - **Shortcuts** are a `TextButton` with the keys. Clicking it waits for new ones, and
   the words on the left say so. Esc ends only that.
+- **Folders** are a `TextButton` "Change…", with the end of the path on the left and
+  all of it in the tooltip. A cross goes back to the default.
 - **Problems** take the place of those few words, in `lost`, so nothing moves. The
   border of the field gets the same colour. They show when the user leaves the
   field or tries to save, not while the first digits are typed.

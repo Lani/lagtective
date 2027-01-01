@@ -13,7 +13,7 @@ use crate::motion::{Motion, SMOOTH, SNAPPY, Spring, lerp, smoothstep};
 use crate::session::{Phase, Sample, Session, format_ms};
 use crate::stretches::spikes;
 use crate::theme::{self, Palette};
-use crate::widgets::{IconButton, Segment, Segmented, Surface, TextButton, focus_ring, pill};
+use crate::widgets::{IconButton, Segment, Segmented, Surface, focus_ring, pill};
 
 /// Spans offered as presets, in seconds.
 const SPANS: [f64; 3] = [60.0, 600.0, 3600.0];
@@ -25,20 +25,6 @@ const LEFT: f32 = 66.0;
 const RIGHT: f32 = 30.0;
 const TOP: f32 = 54.0;
 const BOTTOM: f32 = 40.0;
-
-/// What was asked for with a button here.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Ask {
-    Mark,
-    GameMode,
-}
-
-/// A button that is only an icon if there is no room for text.
-#[derive(Default)]
-struct Asking {
-    text: TextButton,
-    icon: IconButton,
-}
 
 pub struct Graph {
     /// The time at the right edge while live. Runs with the clock, and glides
@@ -63,9 +49,8 @@ pub struct Graph {
     live_shown: Spring,
     pub bars: Bars,
     mark: IconButton,
-    game: Asking,
     /// Taken by whoever does it.
-    pub asked: Option<Ask>,
+    pub marked: bool,
     /// The keys that mark lag, to tell about them.
     pub shortcut: String,
     /// The mark that is pointed at.
@@ -109,8 +94,7 @@ impl Default for Graph {
             live_shown: Spring::new(0.0),
             bars: Bars::default(),
             mark: IconButton::default(),
-            game: Asking::default(),
-            asked: None,
+            marked: false,
             shortcut: String::new(),
             over_mark: None,
             pin: None,
@@ -776,29 +760,7 @@ impl Graph {
                 .on_hover_text(hint)
                 .clicked();
             if clicked {
-                self.asked = Some(Ask::Mark);
-            }
-
-            let label = "Game mode";
-            let wide = rect.width() >= 580.0;
-            let (left, width) = if wide {
-                (20.0, TextButton::width(ui, label))
-            } else {
-                (14.0, IconButton::SIZE)
-            };
-            let place = pos2(rect.left() + left, spans.top());
-            let place = Rect::from_min_size(place, vec2(width, size.y));
-            let (text, icon) = (&mut self.game.text, &mut self.game.icon);
-            let response = if wide {
-                text.show(ui, place, label, label, 1.0, palette, motion)
-            } else {
-                let on = Surface::Tonal;
-                icon.show(ui, place, label, on, 1.0, palette, motion, icons::gamepad)
-            };
-            let hint = "Close this window and go on in the background (Ctrl+G)";
-            // Before the first ping there is nothing to go on with.
-            if response.on_hover_text(hint).clicked() && !session.samples.is_empty() {
-                self.asked = Some(Ask::GameMode);
+                self.marked = true;
             }
         }
 

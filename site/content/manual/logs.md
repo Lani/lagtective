@@ -1,16 +1,29 @@
 +++
 title = "Logs"
-description = "Save the pings of Lagtective to a file, open it later, and what is in it."
-weight = 4
+description = "Where Lagtective records its pings, how to open such a file later, and what is in it."
+weight = 6
 +++
 
-## Save {#save}
+## Record {#save}
 
-Click the arrow into a tray, above the log, and choose a file. It gets all pings since the
-start, and new ones are added while the app keeps pinging. The pings of all hosts and
-routers are in it, not only those of the host that is shown.
+Everything you ping is [recorded](@/manual/game-mode.md#recordings) in a file by itself. It has the
+pings of all hosts and routers, not only those of the host that is shown. The **Log** tab has
+three buttons for it:
 
-The button next to it copies the log that is shown as text.
+{{ <shot name="recording" small={true} alt="The Log tab with its three buttons at the top right: a folder with an arrow, a page with lines, and two sheets. Below them is the list of pings." /> }}
+
+| From left to right | What it does |
+|---|---|
+| Folder with an arrow | Shows the file in its folder, for example to send it to your provider |
+| Page that gets a new line for each ping | Stops recording, while the pings go on. Click again to go on: the same file also gets what it missed, even after the pings have stopped. It has a tick once the pings are over and the file is complete |
+| Two sheets | Copies the log that is shown as text |
+
+If **Keep recordings** is off in the [settings](@/manual/settings.md), nothing is recorded until
+you click the second button, which is an arrow into a tray then. The file still begins with the
+first ping.
+
+The command-line tool writes a log with `--log`, see
+[Command line](@/manual/command-line.md).
 
 ## Open {#open}
 
@@ -20,9 +33,11 @@ the window.
 {{ <shot name="log" narrow="log-part" alt="An opened log of an evening: 2.0 % lost, two outages, the longest 2 min 10 s." /> }}
 
 The large number is the share of pings that were lost. Below it is when the log was made, and
-how many outages there were. An outage is two or more lost pings in a row.
+how many outages there were. An outage is two or more lost pings in a row. Beside the graph is
+[the verdict](@/manual/verdict.md) on all of it.
 
-The command-line tool lists every outage with its time, length and place:
+The command-line tool shows the verdict too, and lists every outage with its time, length and
+place:
 
 ```
 lagtective-cli --analyze evening.csv
@@ -57,6 +72,8 @@ are mixed.
 | `unreachable`, `ttl_expired` | The network reported a problem. Counts as loss |
 | `not_sent` | A problem on this computer. Does not count as loss |
 | `unfinished` | Stopped before an answer could come. Does not count |
+| `mark` | You marked lag at this moment |
+| `connection` | Wi-Fi with its signal or cable, the router, and how much this computer received and sent. The name of the Wi-Fi is not saved |
 | `start`, `stop` | Begin and end of a run, with its settings and totals |
 | `skipped`, `clock_change` | The computer slept, was too busy, or its clock was set |
 

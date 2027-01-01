@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 use jiff::{SignedDuration, Timestamp, ZonedDateTime};
@@ -34,9 +35,20 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Where the recordings are.
+/// Where the recordings are, unless the user chose another folder.
 pub fn dir() -> Option<PathBuf> {
     Some(data_dir()?.join("recordings"))
+}
+
+/// Where they go if the user chooses `folder`. They get one of their own in it,
+/// as old ones are removed, and that must never happen to other files.
+pub fn dir_in(folder: PathBuf) -> PathBuf {
+    const NAME: &str = "Lagtective recordings";
+    if folder.file_name().is_some_and(|name| name == NAME) {
+        folder
+    } else {
+        folder.join(NAME)
+    }
 }
 
 /// A name for a new one, that no other has.
@@ -192,10 +204,69 @@ pub fn show_folder(dir: &Path) {
     } else {
         "xdg-open"
     };
-    let started = std::process::Command::new(program).arg(dir).spawn();
-    if let Ok(mut child) = started {
+    run(Command::new(program).arg(dir));
+}
+
+fn run(command: &mut Command) {
+    if let Ok(mut child) = command.spawn() {
         std::thread::spawn(move || child.wait());
     }
+}
+
+/// Show one file in the file manager, selected if that is possible.
+pub fn show_file(path: &Path) {
+    let path = std::path::absolute(path).unwrap_or(path.to_owned());
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            show_folder(dir);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // It wants quotes around the path only.
+        let select = format!("/select,\"{}\"", path.display());
+        run(Command::new("explorer").raw_arg(select));
+    }
+    #[cfg(not(windows))]
+    std::thread::spawn(move || {
+        if futures_lite::future::block_on(select(&path)).is_err()
+            && let Some(dir) = path.parent()
+        {
+            show_folder(dir);
+        }
+    });
+}
+
+/// Most file managers on Linux listen to this.
+#[cfg(not(windows))]
+async fn select(path: &Path) -> ashpd::zbus::Result<()> {
+    const NAME: &str = "org.freedesktop.FileManager1";
+    let connection = ashpd::zbus::Connection::session().await?;
+    connection
+        .call_method(
+            Some(NAME),
+            "/org/freedesktop/FileManager1",
+            Some(NAME),
+            "ShowItems",
+            &(vec![uri(path)], ""),
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn uri(path: &Path) -> String {
+    let mut uri = "file://".to_owned();
+    for byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'/' | b'-' | b'.' | b'_' | b'~' => uri.push(char::from(*byte)),
+            _ if byte.is_ascii_alphanumeric() => uri.push(char::from(*byte)),
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
 }
 
 #[cfg(test)]
@@ -322,6 +393,22 @@ mod tests {
         file.write(&target, &[Entry::Mark { time }]);
         file.close().unwrap();
         assert_eq!(look().marks, 2);
+    }
+
+    /// Old files are removed there, so it must not be a folder with others.
+    #[test]
+    fn a_chosen_folder_gets_one_for_recordings() {
+        let own = Path::new("Documents").join("Lagtective recordings");
+        assert_eq!(dir_in("Documents".into()), own);
+        assert_eq!(dir_in(own.clone()), own);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn paths_become_addresses() {
+        let path = Path::new("/home/å b/2026-12-25 21.14.03 2001-db8--1 (2).csv");
+        let expected = "file:///home/%C3%A5%20b/2026-12-25%2021.14.03%202001-db8--1%20%282%29.csv";
+        assert_eq!(uri(path), expected);
     }
 
     #[test]

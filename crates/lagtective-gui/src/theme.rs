@@ -7,6 +7,7 @@ use eframe::egui::epaint::text::{FontTweak, VariationCoords};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke,
 };
+use lagtective_core::Steadiness;
 
 use crate::session::Missing;
 
@@ -83,6 +84,15 @@ const DARK: Palette = Palette {
 const SCALE_MS: [f32; 4] = [30.0, 75.0, 140.0, 260.0];
 
 impl Palette {
+    /// For a dot beside a word that says the same, from good to bad.
+    pub fn rating(&self, steadiness: Steadiness) -> Color32 {
+        match steadiness {
+            Steadiness::Steady => self.scale[0],
+            Steadiness::Fairly => self.scale[2],
+            Steadiness::Uneven => self.scale[3],
+        }
+    }
+
     /// `dark` runs from 0 (light) to 1 (dark), so switching theme can fade.
     pub fn new(dark: f32) -> Self {
         let mix = |a: Color32, b: Color32| a.lerp_to_gamma(b, dark);
@@ -246,6 +256,7 @@ mod tests {
             assert!(contrast(p.slow, p.ground) >= 3.0);
             for c in p.scale {
                 assert!(contrast(c, p.ground) >= 3.0, "{c:?}");
+                assert!(contrast(c, p.raised) >= 3.0, "{c:?}");
             }
         }
     }

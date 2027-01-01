@@ -9,7 +9,7 @@ rights.
 
 **[Website, with downloads and a manual](https://apps.lani78.com/lagtective/)**
 
-![The app, with a graph of the latency and a row of bars for each part of the way](https://raw.githubusercontent.com/Lani/lagtective/main/docs/screenshot.png)
+![The app with a spike picked: +44 ms between hop 1 and hop 2. Below the graph is a row of bars for each part of the way, and beside it the verdict](https://raw.githubusercontent.com/Lani/lagtective/main/docs/screenshot.png)
 
 ## Download
 
@@ -81,13 +81,14 @@ as in `lagtective example.com`, or give the file of a log to open it.
   (fast) to orange (slow).
 - Grey bands with a dash are pings that this computer could not send. They do not
   count as lost.
-- The save icon above the log writes it to a file, and keeps adding to it while
-  pinging. The file has the pings of all hosts and routers. The icon next to it copies the
-  log that is shown as text.
+- The page above the log shows that every ping is [recorded](#recordings). Click it to
+  stop that, and again to go on. The folder next to it shows the file, and the last icon
+  copies the log that is shown as text.
 - Scrolled back in the log, the arrow button returns to the newest ping.
+- Only one Lagtective runs at a time. Starting it again brings its window to the front.
 - The folder button, Ctrl+O or dropping a file on the window shows a saved log.
 - The gear or Ctrl+comma opens the settings. In a narrow window the gear is only
-  on the start screen.
+  on the start screen, and the theme cannot be changed while pinging.
 - Enter starts, Esc goes back to live, then stops and then goes to the start
   screen, Ctrl+L goes to the host field.
 - The theme follows the system unless you pick one, and so does reduced motion.
@@ -100,6 +101,7 @@ as in `lagtective example.com`, or give the file of a log to open it.
 | Possibly … | Most were there, but there are too few to be sure. Ping for longer |
 | Problems in different places | No part of the way has most of them |
 | Only on the way to a host | The other hosts worked at those moments, so your connection did too |
+| Uneven latency | No single place stands out, but the jitter is high |
 | No problems found | There were none in the pings. Hiccups between two pings can be missed |
 
 - "Your own network" is the way to your router. On Wi-Fi, try a cable.
@@ -109,16 +111,19 @@ as in `lagtective example.com`, or give the file of a log to open it.
 - Click a place to see its worst moment in the graph, and again for the others.
 - Ping two hosts or more. What only one ping shows is no proof.
 - Lost pings needs about 300 pings, which is 5 minutes, to rule out that 1 in 100
-  gets lost. Jitter is how much the latency changes from one ping to the next.
+  gets lost.
+- Jitter is how much the latency changes from one ping to the next, on average. Below
+  10 ms is steady (teal dot), up to 30 ms fairly steady (yellow), and above that uneven
+  (orange): calls can suffer, and maybe games.
 
 ### While you play
 
-1. Start pinging, and click "Game mode" or press Ctrl+G. The window closes, and an
-   icon in the tray stays. It goes on pinging, and takes next to nothing from the
-   game.
+1. Start pinging, and click "Game mode" at the top right, or press Ctrl+G. The window closes, and an
+   icon in the tray stays. A notification says so, and which keys to press. It goes on
+   pinging, and takes next to nothing from the game.
 2. Press **Ctrl+F8** when it lags. A short sound confirms it. This works in every
    program, also without game mode, as long as it pings.
-3. Afterwards, click the icon in the tray. The window comes back with a flag for
+3. Afterwards, click the icon in the tray, or start Lagtective again. The window comes back with a flag for
    each mark. Point at one to see what was wrong in the 30 seconds before: "+85 ms
    before hop 1, 4 s earlier". If the connection looked normal, it may be the game,
    its server or your computer.
@@ -139,6 +144,19 @@ with their length, marks and outages; click one to open it. They are removed aft
 with the files, which are normal [logs](#logs). To go back to the start screen,
 stop, and then press Esc or click the house.
 
+The **Log** tab shows a page that gets a new line for each ping that is written. Click
+it to stop recording while the pings go on. Click again, also after the pings have
+stopped, and the same file gets what it missed. The folder next to it shows the file, for
+example to send it to your provider. If "Keep recordings" is off, nothing is recorded until
+you click there, and then from the first ping on.
+
+The files are in `%LOCALAPPDATA%\com.lani78.Lagtective\recordings` on Windows and
+`~/.local/share/com.lani78.lagtective/recordings` on Linux. If you choose another folder
+in the settings, they go to "Lagtective recordings" in it. Earlier ones stay where
+they are, and are no longer listed or removed. Avoid a folder that is synchronized, such
+as with OneDrive: a file that grows all the time would be uploaded again and again,
+which can cause lag itself.
+
 ### Settings
 
 They are remembered. Those about the pings apply the next time you start, and pings
@@ -155,6 +173,7 @@ that are under way go on as they are.
 | Look for routers | Also ping the nearest routers, which shows where lag comes from | on |
 | Shortcut to mark lag | The keys that mark lag in any program | Ctrl+F8 |
 | Keep recordings | Record everything by itself. Game mode always does | on |
+| Folder for recordings | Where [recordings](#recordings) go | the app's own |
 
 About, in the settings, has the version, the licenses and links.
 

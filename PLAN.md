@@ -16,7 +16,7 @@ All settled. The reasons are in the [PRD](PRD.md#decisions-and-why).
   **apps.lani78.com/lagtective**.
 - **The repository becomes public** in step 1, once the name and the license are in.
 - **Recordings are saved by themselves** and removed after 30 days, unless kept. A
-  setting turns it off.
+  setting turns it off, and another one chooses the folder.
 - **Addresses** that the app links to, so they must not change:
   `https://apps.lani78.com/lagtective/` for the website, with `releases/` below
   it for the release notes and `licenses/` for the licenses. The source is at
@@ -85,12 +85,12 @@ On GitHub Pages, which is
       with the app:
   - [x] Landing page: what it answers in one sentence, a moving picture of the
         app, and one button that offers the download for the visitor's system
-  - [ ] Features, each with a picture: where the lag is (done), game mode, the
-        report
+  - [ ] Features, each with a picture: where the lag is, the verdict and game
+        mode (done), the report
   - [x] Downloads, with checksums and older versions, taken from the releases
   - [x] Release notes, made from `CHANGELOG.md`, so they are written once
-  - [ ] Manual: first start, reading the graph and the rows, logs, the command
-        line, settings (done); game mode
+  - [x] Manual: first start, reading the graph and the rows, logs, the command
+        line, settings, the verdict, game mode
   - [ ] Knowledge base, one question per page, as people search for them: "Is it
         my Wi-Fi or my provider?", "What is a hop?", "How sure is the result?",
         "How do I complain to my provider?", "Which host is near my game?"
@@ -100,13 +100,13 @@ On GitHub Pages, which is
 - [x] At the bottom of every page: "Made with Claude & (sign of the horns)", with the
       links described under About below
 - [x] Built from Markdown with [Zola](https://www.getzola.org), one program
-      without dependencies, and published by a workflow on every change
+      without dependencies, and published by a workflow with each release
 - [x] Look: colours and font of the app, light and dark, readable on a phone and
       without JavaScript
 
 The rest grows with the app: a feature is finished when the manual describes it.
-The website is only about what is released, so merge a page about a new feature
-when the release is due.
+The website goes live with each release, so a page about a new feature is merged
+together with it.
 
 ## Step 3: Easier to start, settings and about (M)
 
@@ -120,7 +120,7 @@ when the release is due.
 - [x] **Settings**, the first dialog, behind a gear next to the theme switch:
   - Interval, timeout, packet size, TTL, IPv4 or IPv6, stop after a number of
     pings, and whether to look for routers, as in the command line
-  - Later also the shortcut, game mode and where recordings are kept
+  - Later also the shortcut, and whether and where recordings are kept
   - Changes apply to the next start. One button restores the defaults
 - [x] **About**, opened from the settings: icon, version, links to the website, the
       source, the release notes and the licenses, and the "Apps by Lani" logo.
@@ -166,7 +166,9 @@ free, and the window is what costs. Game mode must close it, not hide it.
       connection looked normal", which points to the game, its server or the
       computer. Just as useful to know
 - [x] **Recordings:** kept by themselves, listed on the start screen with date,
-      length, marks and outages. Old ones are removed after 30 days, unless kept
+      length, marks and outages. Old ones are removed after 30 days, unless kept.
+      A button on the log stops and starts them, another shows the file, and a
+      setting chooses the folder
 
 One ping per second can miss a hiccup of a few tenths. Consider two per second in
 game mode, after checking that routers do not start to ignore them.
@@ -231,7 +233,7 @@ and what home users would gain most from:
       provider, or beyond. Only say "your own network" if the system's own settings
       confirm it
 - [ ] **Names of the networks** on the way, such as "Telia", from reverse lookups
-- [x] **Jitter** as a figure. Games suffer from uneven latency, not only from high
+- [x] **Jitter** as a figure, with a word and a colour for how good it is. Games suffer from uneven latency, not only from high
 - [ ] **Look for a new route** during long recordings, and mark when it changes
 - [ ] **Test under load:** latency while the line is full, to find
       [bufferbloat](https://en.wikipedia.org/wiki/Bufferbloat). Needs a server to

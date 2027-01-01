@@ -10,8 +10,9 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::instance::{Instance, Wish};
 use crate::keys::{Keys, State};
 use crate::session::{Background, Handover};
 use crate::tray::{Choice, Status, Tray};
@@ -29,20 +30,27 @@ pub struct Successor(ChildStdin);
 pub type Starting = Receiver<Result<Successor, String>>;
 
 /// Start this program again, for one of the two above. `wake` is called when
-/// there is an answer.
-pub fn launch(what: &'static str, wake: impl FnOnce() + Send + 'static) -> Starting {
+/// there is an answer. See `Request` for the token.
+pub fn launch(
+    what: &'static str,
+    token: Option<String>,
+    wake: impl FnOnce() + Send + 'static,
+) -> Starting {
     let (tx, rx) = channel();
     thread::spawn(move || {
-        _ = tx.send(start(what));
+        _ = tx.send(start(what, token));
         wake();
     });
     rx
 }
 
-fn start(what: &str) -> Result<Successor, String> {
+fn start(what: &str, token: Option<String>) -> Result<Successor, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Command::new(program);
     command.arg(what);
+    if let Some(token) = token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     command.stderr(Stdio::null());
     // Ctrl+C in a terminal is not meant for it.
@@ -112,6 +120,17 @@ pub fn run() {
     });
     let mut opening: Option<Starting> = None;
     let mut shown = Status::default();
+    let started = Instant::now();
+    let mut told = false;
+    // Starting the program again opens the window.
+    let listen = {
+        let wake = wake.clone();
+        move || {
+            let wake = wake.clone();
+            Instance::new(None, move || _ = wake.send(Choice::Ready))
+        }
+    };
+    let mut instance = Some(listen());
     loop {
         if pings.as_ref().is_some_and(Background::is_over) {
             keys = None;
@@ -121,8 +140,21 @@ pub fn run() {
             tray.show(status.clone());
             shown = status;
         }
+        if !told {
+            // The desktop may take a while, or ask the user first.
+            let waited = started.elapsed() > Duration::from_secs(3);
+            let keys = keys.as_ref().map_or(State::Starting, Keys::state);
+            if waited || problem.is_some() || keys != State::Starting {
+                let (title, text) = greeting(&handover.settings.shortcut.label(), &keys, &problem);
+                tray.tell(title, &text);
+                told = true;
+            }
+        }
         // The rest is not urgent.
-        match choices.recv_timeout(Duration::from_secs(1)) {
+        let pause = if told { 1000 } else { 100 };
+        let mut open = false;
+        let mut token = None;
+        match choices.recv_timeout(Duration::from_millis(pause)) {
             Ok(Choice::Mark) => {
                 if let Some(pings) = &pings {
                     pings.marker.mark();
@@ -135,27 +167,38 @@ pub fn run() {
                         pings.stop();
                     }
                 }
-                if opening.is_none() {
-                    problem = None;
-                    opening = Some(launch(RESUME, {
-                        let wake = wake.clone();
-                        move || _ = wake.send(Choice::Ready)
-                    }));
-                }
+                open = true;
             }
             Ok(Choice::Ready) | Err(_) => {}
+        }
+        for request in instance.iter().flat_map(Instance::requests) {
+            open = true;
+            token = request.token;
+            if request.wish != Wish::Window {
+                handover.wish = request.wish;
+            }
+        }
+        if open && opening.is_none() {
+            problem = None;
+            opening = Some(launch(RESUME, token, {
+                let wake = wake.clone();
+                move || _ = wake.send(Choice::Ready)
+            }));
         }
         match opening.as_ref().map(Receiver::try_recv) {
             Some(Ok(Ok(window))) => {
                 handover.live = pings.as_ref().is_some_and(|pings| !pings.is_over());
-                // The keys have to be free for the window.
+                // The keys have to be free for the window, and so has the place of
+                // the one that is there.
                 keys = None;
+                drop(instance.take());
                 if let Some(pings) = &mut pings {
                     pings.stop();
                 }
                 if window.give(&handover).is_ok() {
                     return;
                 }
+                instance = Some(listen());
                 opening = None;
                 problem = Some("Couldn’t open the window".to_owned());
             }
@@ -167,6 +210,28 @@ pub fn run() {
             Some(Err(TryRecvError::Empty)) | None => {}
         }
     }
+}
+
+/// The title and the text of the notification at the start. The window is gone
+/// all of a sudden, so it says where it went.
+fn greeting(shortcut: &str, keys: &State, problem: &Option<String>) -> (&'static str, String) {
+    if let Some(problem) = problem {
+        return ("Game mode has a problem", problem.clone());
+    }
+    let back = "Click the tray icon to get the window back.";
+    let menu = "Use the menu of the tray icon to mark lag, or click it to get the window back.";
+    let text = match keys {
+        State::Works(other) => {
+            let keys = other.as_deref().unwrap_or(shortcut);
+            format!("Press {keys} when it lags. {back}")
+        }
+        State::Partly => {
+            format!("Press {shortcut} when it lags. Some programs keep it to themselves. {back}")
+        }
+        State::Failed(why) => format!("{why}. {menu}"),
+        State::Starting => menu.to_owned(),
+    };
+    ("Game mode is on", text)
 }
 
 fn status(
@@ -201,5 +266,33 @@ fn status(
             .unwrap_or_else(|| format!("{doing} {host}{marks}")),
         shortcut,
         pinging,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notification_only_promises_keys_that_work() {
+        let text = |keys: State| greeting("Ctrl+F8", &keys, &None).1;
+        let back = "Click the tray icon to get the window back.";
+        assert_eq!(
+            text(State::Works(None)),
+            format!("Press Ctrl+F8 when it lags. {back}")
+        );
+        // The desktop chose others.
+        let other = State::Works(Some("Alt+L".to_owned()));
+        assert!(text(other).starts_with("Press Alt+L when"));
+        let taken = "Another program uses Ctrl+F8".to_owned();
+        assert_eq!(
+            text(State::Failed(taken)),
+            "Another program uses Ctrl+F8. Use the menu of the tray icon to mark lag, \
+             or click it to get the window back."
+        );
+        assert!(!text(State::Starting).contains("Ctrl+F8"));
+        let problem = "Couldn’t record: disk full".to_owned();
+        let (title, text) = greeting("Ctrl+F8", &State::Starting, &Some(problem.clone()));
+        assert_eq!((title, text), ("Game mode has a problem", problem));
     }
 }

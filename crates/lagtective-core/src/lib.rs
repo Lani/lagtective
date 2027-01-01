@@ -28,7 +28,9 @@ pub use logfile::{LogFile, read_entries, read_log};
 pub use path::find_path;
 pub use record::{Entry, Probe, ProbeResult, Recorder, Start};
 pub use stats::Stats;
-pub use verdict::{Conclusion, Finding, Judge, Kind, NOTICEABLE, Stretch, Sure, Verdict};
+pub use verdict::{
+    Conclusion, Finding, Judge, Kind, NOTICEABLE, Steadiness, Stretch, Sure, Verdict,
+};
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]

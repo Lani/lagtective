@@ -19,6 +19,8 @@
   --muted: #56646a;
   --shadow: rgb(20 50 60 / 10%);
   --fast: #008a83;
+  --fair: #bf7400;
+  --uneven: #cf4a12;
   --slow: #db6a00;
   --slow-text: #a84b00;
   --lost: #c41e4a;
@@ -33,6 +35,8 @@
     --muted: #93a3a9;
     --shadow: rgb(0 0 0 / 35%);
     --fast: #41dfcf;
+    --fair: #ffb63d;
+    --uneven: #ff824a;
     --slow: #ffa23d;
     --slow-text: #ffa23d;
     --lost: #ff5c83;
@@ -121,6 +125,7 @@ main > section:not(.hero) { margin-top: 96px; }
 .film button { display: block; margin: 14px 0 0 auto; border: 0; color: inherit; font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
 .film video, .film img, .shot img { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--hairline); box-shadow: 0 6px 28px var(--shadow); background: var(--ground); }
 .shot { display: block; margin-block: 28px; }
+.shot.small { max-width: 23rem; }
 .film .still { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .film video, .film button { display: none; }
@@ -140,6 +145,10 @@ main > section:not(.hero) { margin-top: 96px; }
 .ignored { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .unsent { stroke: var(--muted); stroke-width: 2; }
 .mark { display: block; width: 51px; height: 33px; }
+.dot { width: 0.55em; height: 0.55em; margin-right: 0.25em; vertical-align: 0.08em; }
+.dot .steady { fill: var(--fast); }
+.dot .fairly { fill: var(--fair); }
+.dot .uneven { fill: var(--uneven); }
 tr:has(.mark) td { vertical-align: middle; }
 
 /* Manual */

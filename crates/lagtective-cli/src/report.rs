@@ -48,7 +48,7 @@ pub fn print_verdict(log: &Log) {
     let mut lines: Vec<_> = rows.map(|(name, f)| (name, f.text())).collect();
     let lost = verdict.loss_text().unwrap_or_else(too_few);
     lines.push(("Lost pings".to_owned(), lost));
-    let jitter = verdict.jitter.map(|ms| format!("{ms:.1} ms"));
+    let jitter = verdict.jitter_text();
     lines.push(("Jitter".to_owned(), jitter.unwrap_or_else(too_few)));
     let link = verdict.link.map(|link| link.to_string());
     let link = link.unwrap_or("not recorded".to_owned());

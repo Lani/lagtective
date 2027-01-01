@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Makes the pictures and the film of the app for the website. They show the real
+# Makes the pictures and the film of the app for the website, and the picture of the
+# README. They show the real
 # app with invented pings. Needs ffmpeg, and a graphics driver as for the UI
 # tests. Takes some minutes.
 #
@@ -44,19 +45,29 @@ film() { # theme, name, size, pixels per point
     -movflags +faststart "$out/$2-$1.mp4"
 }
 
+readme() {
+  "$FFMPEG" -loglevel error -y -i "$FILM_STILLS/moment-light.png" \
+    -vf scale=1680:-1:flags=lanczos -pix_fmt rgb24 "$root/docs/screenshot.png"
+}
+
 # Without the log and the field for the host, so that the text is larger.
 part=1580:1270:0:170
 app stills
+readme
 for theme in light dark; do
   picture "start-$theme" "start-$theme" 1400:860:420:250
   picture "log-$theme" "log-$theme"
   picture "log-$theme" "log-part-$theme" $part
+  # Only the panel beside the graph, without its edge.
+  picture "log-$theme" "verdict-$theme" 606:736:1600:196
+  picture "recording-$theme" "recording-$theme" 606:420:1600:196
   picture "rows-$theme" "rows-$theme" $part
   picture "moment-$theme" "moment-$theme"
   picture "moment-$theme" "spike-$theme" $part
+  picture "mark-$theme" "mark-$theme" $part
   picture "moment-narrow-$theme" "moment-narrow-$theme"
   # Only the dialog and a little around it.
-  picture "settings-$theme" "settings-$theme" 960:1180:640:130
+  picture "settings-$theme" "settings-$theme" 960:1400:640:20
   film $theme film 1120x720 1.5
   film $theme film-narrow 470x800 2
 done

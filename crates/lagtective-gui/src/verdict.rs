@@ -33,6 +33,8 @@ struct Row {
     value: String,
     color: Color32,
     strong: bool,
+    /// A dot before the value, in a colour that says how good it is.
+    dot: Option<Color32>,
     hint: &'static str,
     /// Moments to go to, the worst first.
     moments: Vec<Timestamp>,
@@ -150,7 +152,10 @@ impl View {
             theme::text(13.5)
         };
         let at = pos2(right, middle);
-        painter.text(at, Align2::RIGHT_CENTER, &row.value, font, row.color);
+        let value = painter.text(at, Align2::RIGHT_CENTER, &row.value, font, row.color);
+        if let Some(color) = row.dot {
+            painter.circle_filled(pos2(value.left() - 10.0, middle), 4.0, color);
+        }
         let clicked = response.clicked();
         if !row.hint.is_empty() {
             response.on_hover_text(row.hint);
@@ -191,6 +196,7 @@ fn places(session: &Session, verdict: &Verdict, palette: &Palette) -> Vec<Row> {
             palette.muted
         },
         strong: finding.count() > 0,
+        dot: None,
         hint: if finding.worst.is_some() { GO } else { "" },
         moments: moments(finding),
     };
@@ -238,6 +244,7 @@ fn checks(session: &Session, verdict: &Verdict, palette: &Palette) -> Vec<Row> {
         },
         value: known.unwrap_or(otherwise),
         strong: false,
+        dot: None,
         hint,
         moments: Vec::new(),
     };
@@ -251,17 +258,19 @@ fn checks(session: &Session, verdict: &Verdict, palette: &Palette) -> Vec<Row> {
     if verdict.lost > 0 {
         lost.color = palette.lost;
     }
-    let jitter = verdict.jitter.map(|ms| format!("{ms:.1} ms"));
+    let mut jitter = check(
+        "Jitter",
+        verdict.jitter_text(),
+        needs(verdict.jitter_needs()),
+        "How much the latency changes from one ping to the next, on average. Below 10 ms \
+         is steady. From 30 ms on, calls can suffer, and maybe games",
+    );
+    jitter.dot = verdict.steadiness().map(|s| palette.rating(s));
     let link = verdict.link.map(|link| link.to_string());
     let unknown = if opened { "Not recorded" } else { "Unknown" };
     vec![
         lost,
-        check(
-            "Jitter",
-            jitter,
-            needs(verdict.jitter_needs()),
-            "How much the latency changes from one ping to the next, on average",
-        ),
+        jitter,
         check(
             "Connection",
             link,

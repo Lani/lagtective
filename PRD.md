@@ -59,13 +59,13 @@ easy to understand, and never make the user wait for an animation.
 | Log of every ping, newest first, that can be copied as text | Done |
 | Pointing at a ping in the graph shows it in the log, and the reverse | Done |
 | One button back to the newest ping after scrolling in the log | Done |
-| Copy and save are icons with tooltips; the save icon shows each write | Done |
+| Copy, record and show in folder are icons with tooltips; the record icon shows each write | Done |
 | Current latency, average, fastest, slowest and share lost | Done |
 | Light and dark theme that follows the system, with a manual choice | Done |
 | Fast, physics-based motion that respects the reduced motion setting | Done |
 | Start by typing, pasting a web address, or picking a recent host | Done |
 | Remembers the theme and the last four hosts | Done |
-| Save the log to a file, also while pinging goes on | Done |
+| Stop and start recording while pinging goes on, and show the file in its folder | Done |
 | Ping several hosts at once, typed with spaces between them | Done |
 | Find the nearest routers without being asked, and show how far pings got | Done |
 | Show on which part of the way a delay was added, in a row for each and in words | Done |
@@ -83,11 +83,13 @@ easy to understand, and never make the user wait for an animation.
 | Show by example that several hosts can be pinged | Done |
 | Remove a recent host | Done |
 | Mark a moment of lag with a button, or with a shortcut in any program while pinging, in game mode or not | Done |
+| Say where the app went when game mode starts, and which keys mark lag | Done |
+| Only one at a time: starting it again brings back the window, also from game mode, and shows the host or log that was given | Done |
 | Confirm a mark with a sound, and let the user change the shortcut | Done |
 | Show marks in the graph and the log, and go to them like to spikes | Done |
 | Say for each mark what was wrong in the 30 seconds before, or that the connection looked normal | Done |
 | Game mode: no window, only an icon in the tray, below 0.5% of one core and 30 MB | Done |
-| Record by itself, list the recordings, remove them after 30 days unless kept, and let the user turn it off | Done |
+| Record by itself, list the recordings, remove them after 30 days unless kept, and let the user turn it off or choose the folder | Done |
 | Show the version, the copyright, the license and where to get the source | Done |
 
 ### Website ([apps.lani78.com/lagtective](https://apps.lani78.com/lagtective/))
@@ -147,7 +149,11 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
   `ready` once it can take over. Then the old one stops, closes the files and
   writes one line to it, the `Handover`. The results are not in that line but in
   the recording, which the new one reads and adds to.
-- `keys.rs`, `tray.rs` and `sound.rs` have a backend for each system, like the core.
+- Only one process is there at a time (`instance.rs`): it listens on a named pipe on
+  Windows and a socket on Linux, which the next one gets when game mode starts or
+  ends. Starting the app again sends a `Request` there. Each data folder has its own.
+- `instance.rs`, `keys.rs`, `tray.rs` and `sound.rs` have a backend for each system, like
+  the core.
 - Network code belongs in `lagtective-core`, so both front ends get it.
 
 ## Decisions and why
@@ -188,8 +194,10 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | "Your own network" only if the first router is the gateway in the system's settings | An address does not tell whose router it is |
 | What is slow for minutes is found by comparing the median of each 60 moments with the best one | Compared with the pings just before, it would soon count as usual |
 | Jitter is the average change from one reply to the next, for the host that varies least | The same idea as in RFC 3550 and RFC 5481, and not raised by a single slow host |
+| Jitter below 10 ms is steady, and from 30 ms on uneven | 30 ms is what [Microsoft calls poor for calls](https://learn.microsoft.com/en-us/previous-versions/skypeforbusiness/optimizing-your-network/media-quality-and-network-connectivity-performance), for the same average. 10 ms is a rule of thumb. For games there is no proven limit: in [a study with a shooter](https://doi.org/10.1145/3611027), changes of up to 50 ms made no clear difference. So it says "maybe games" |
 | On Windows only the signal strength is asked for, not the connection | The connection has the name of the network, for which Windows asks for access to the location |
 | The verdict and the log share a panel, with the verdict in front | Both at once would fill the window. The log is for looking up details |
+| "Game mode" is at the top right, left of the other buttons, and not above the graph | It is about the whole window. Above the graph are the controls of the view |
 | "Mark lag" is an icon, "Game mode" has its text | Two texts cluttered the window. Marking is mostly done with the keys, and an icon alone would not tell what game mode is |
 | rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
@@ -208,12 +216,19 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | Latest stable Rust and dependencies | The project is new and has no older platform to support |
 | The name is Lagtective | Lag + detective: it finds out who did it, and gamers get it at once. On 26 December 2026 it was free as .com, .app, crate and GitHub repository. LagWitness, Sherlag, Pingquisition and others were considered |
 | AGPL-3.0 | Anyone may use it, and whoever passes on a changed version or runs it as a service must share the source. Forbidding companies to earn money would not be open source, and rule out free code signing |
-| The app records by itself, and removes recordings after 30 days unless kept | People only know afterwards that they needed one. Before, it saved only when asked. What the user saves elsewhere is never removed |
+| The app records by itself, and removes recordings after 30 days unless kept | People only know afterwards that they needed one. Before, it saved only when asked. Files that are not recordings are never removed |
+| One file for each session: the button on the log stops and starts the recording, and does not save a second file | Two files with the same pings were confusing, and a button to save suggested that nothing was saved otherwise. After a stop the same file gets what it missed, so that it never has a hole |
+| Recordings are in the app's own folder, not in Documents | Documents is often synchronized by OneDrive. Uploading a file that grows all the time can cause lag, and puts addresses in the cloud. Windows can also forbid unknown programs to write there |
+| A folder that the user chooses gets one named `Lagtective recordings` in it | Old recordings are removed, and that must not happen to logs that were put there by hand |
 | Kept recordings are in a folder of their own, `kept` | There is no list that can get lost or out of step with the files |
+| Only one Lagtective at a time, and a host given on the command line replaces what is pinged | Two cannot both have the shortcut, and would write the same settings. What was pinged is in the recordings |
+| A named pipe and a socket, no network port | Only the same user can reach them, no firewall asks, and both end with the process |
+| If the one that is there does not answer for 10 seconds, a second window opens | It hangs, and a second one is better than none |
 | Game mode is a process of its own | Closing the window works, but the graphics driver stays loaded: 107 to 145 MB on both systems, and on Linux 19 MB more each time |
 | Two processes hand over through the recording | It has to be written anyway, and the way back is the same as opening a log. Between the two, about 20 ms pass |
 | Game mode pings as often as set, not twice per second | A graph with two intervals would be hard to compare. Two per second did not make the routers of one connection drop pings, so whoever wants that can set it |
-| The shortcut is Ctrl+F8 | While it pings, no other program gets these keys, so they have to be rare. Letters and digits need Ctrl or Alt |
+| A notification of the system each time game mode starts: the one of the tray icon on Windows, `org.freedesktop.Notifications` on Linux | The window is gone all of a sudden. It waits up to 3 seconds to know whether the keys work, so that it never promises keys that do nothing. It makes no sound, and Windows leaves it out if the user does not want to be disturbed |
+| The shortcut is Ctrl+F8 | While it pings, no other program gets these keys, so they have to be rare. Letters and digits need Ctrl or Alt. Ctrl+Alt+F8 switches to a text console on Linux. Ctrl+Alt+L locks the screen on several Linux desktops, and on many keyboards Ctrl+Alt is the same as AltGr. |
 | `RegisterHotKey` on Windows, the desktop portal on Wayland, and a key grab on X11 | The normal way on each. Nothing is put into the game or drawn over it, which anti-cheat could take for a cheat |
 | The sound is made in the code, and played by what the system has | No file and no license for it, and no audio library |
 | A mark looks at the 30 seconds before, and tells the worst of them | People press late. A lost ping counts as much as a second of delay |
@@ -222,7 +237,8 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | The website is made with Zola from `site/`, in this repository | One program without dependencies, and the manual changes together with the app |
 | Releases, checksums, licenses and drawings are collected when the website is built | Nothing is written twice, and the pages need no JavaScript to show them |
 | The website leaves out what `CHANGELOG.md` says about versions that are not released | It describes what people can download |
-| A release starts the website workflow again on `main`, instead of publishing from its tag | GitHub only lets the default branch publish, unless a setting is changed |
+| The website is published with each release, as it is at the tag. Corrections in between are published by hand | It went live with each change on `main`, so text about a new feature had to wait for the right moment. Publishing stops if `CHANGELOG.md` has a version that is not released |
+| A release starts the website workflow again on `main`, and tells it to take the files of the tag | GitHub only lets the default branch publish, unless a setting is changed |
 | A content security policy on every page allows only files of the site itself | A tracker or font from elsewhere would not load, even if one got in by mistake |
 | The film on the website is a video of the real app with invented pings | An animated image is larger and cannot be paused. No real addresses are shown |
 | Releases are built by a workflow of our own, when a version tag is pushed | Formats can be added one at a time. `dist` builds neither deb, rpm nor Flatpak |
@@ -282,6 +298,11 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 - On GNOME the tray icon, and so game mode, needs an extension. The app says so.
 - On Wayland without a portal for shortcuts, they only work in X11 programs, which
   many games are. The settings say so.
+- On Wayland, no program can bring its own window to the front or back from being
+  minimized. Starting the app again then only marks the window in the taskbar, as far
+  as the desktop does that. A window that comes back from game mode is a new one.
+- Starting the app in the few milliseconds in which one process hands over to the
+  other can open a second window.
 - Game mode does not look for the routers again. If it starts before they were
   found, it finds them itself.
 - An outage that is under way when game mode starts or ends is listed as two.
@@ -345,7 +366,8 @@ Not checked:
 - The verdict on a connection with a known real fault.
 - The shortcut in real games, in full screen, with anti-cheat, or in programs that
   run as administrator.
-- The tray icon and the shortcut on a real GNOME or KDE.
+- The tray icon, the notification and the shortcut on a real GNOME or KDE. The
+  notification was only compared with the standard. Windows reported that it was shown.
 - Whether the sound can be heard. It was only tried that it does no harm.
 
 - A normal Linux desktop. On Linux the app has only been run under WSL.

@@ -9,6 +9,26 @@ status, what was left out, past decisions with reasons, and known limits. Update
 it in the same change when any of that changes. [PLAN.md](PLAN.md) lists the
 planned work; tick off what you finish.
 
+## What goes with every change
+
+A change that users can notice is only done once everything that describes or shows it
+is right. Before you call it done, search all of these for what changed (also for the
+old names of buttons and settings), and update them in the same change:
+
+- [ ] `CHANGELOG.md`, for users
+- [ ] `README.md`
+- [ ] The website: the manual in `site/content/manual`, and the other pages in
+      `site/content` and `site/templates`, such as `privacy.md` when what is saved, or
+      where, changes
+- [ ] Pictures and films, if what they show looks different: `site/static/pictures` and
+      `docs/screenshot.png`, made with `site/pictures/make.sh`. Look at them, and
+      check their `alt` texts
+- [ ] `PRD.md`, `PLAN.md` and `DEVELOPMENT.md`
+- [ ] `crates/lagtective-gui/DESIGN.md`, for anything visible
+- [ ] `--help` and the texts in the app itself
+
+Say at the end which of them changed, and which needed nothing.
+
 ## Verifying changes
 
 Test on both Linux and Windows: each has its own backend (`linux.rs`,
