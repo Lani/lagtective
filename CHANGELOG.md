@@ -29,6 +29,7 @@ What is new for those who use Lagtective. The newest version comes first.
   file. It no longer asks where to save: the new button next to it shows the file in its folder.
 - A button and Esc go back to the start screen once the pings have stopped.
 - The command line shows the verdict, and marks with `--analyze`.
+- **Linux:** a security update of the library that talks to the desktop.
 
 ## 0.2.0
 
