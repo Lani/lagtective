@@ -85,12 +85,12 @@ On GitHub Pages, which is
       with the app:
   - [x] Landing page: what it answers in one sentence, a moving picture of the
         app, and one button that offers the download for the visitor's system
-  - [ ] Features, each with a picture: where the lag is, the verdict and game
-        mode (done), the report
+  - [ ] Features, each with a picture: where the lag is, the verdict and running
+        in the background (done), the report
   - [x] Downloads, with checksums and older versions, taken from the releases
   - [x] Release notes, made from `CHANGELOG.md`, so they are written once
   - [x] Manual: first start, reading the graph and the rows, logs, the command
-        line, settings, the verdict, game mode
+        line, settings, the verdict, running in the background
   - [ ] Knowledge base, one question per page, as people search for them: "Is it
         my Wi-Fi or my provider?", "What is a hop?", "How sure is the result?",
         "How do I complain to my provider?", "Which host is near my game?"
@@ -137,19 +137,19 @@ together with it.
 - [x] The app assumes one ping per second in a few places, such as what counts as
       a recent outage. Take the interval from the session there
 
-## Step 4: Game mode and "I had lag now" (L)
+## Step 4: Run in background and "I had lag now" (L)
 
 The core of the idea: play, press a key when it lags, and look afterwards.
 
 **Cost.** The command-line tool used 0.08 s of processor time in 40 seconds, 0.2%
 of one core, and 8 MB of memory with four targets and a log. So pinging is almost
-free, and the window is what costs. Game mode must close it, not hide it.
+free, and the window is what costs. Running in the background must close it, not hide it.
 
 - [x] Try first: close the window but keep the program and the pings running, then
       open it again. That works, but the graphics driver keeps over 100 MB. So
-      game mode is a process of its own: 0.2% of one core, and 28 MB on Windows
+      it is a process of its own then: 0.2% of one core, and 28 MB on Windows
       or 13 MB on Linux, of which 4 MB and 2 MB are its own
-- [x] **Game mode button:** the window closes, an icon in the tray stays with
+- [x] **Run in background,** a button (called "Game mode" at first): the window closes, an icon in the tray stays with
       Open, Mark lag and Stop. Always writes to disk
 - [x] **Shortcut** that marks the moment, everywhere and whenever it pings, with a short sound as
       confirmation. Can be changed, as no key is free in every game
@@ -171,7 +171,7 @@ free, and the window is what costs. Game mode must close it, not hide it.
       setting chooses the folder
 
 One ping per second can miss a hiccup of a few tenths. Consider two per second in
-game mode, after checking that routers do not start to ignore them.
+the background, after checking that routers do not start to ignore them.
 
 ## Step 5: A report for the provider (M)
 
@@ -266,7 +266,7 @@ one a game uses. Documentation should say how to find a nearby host instead.
 ## Step 8: Sounds (S)
 
 Hear it without looking away from the game. Builds on the settings (step 3) and
-game mode (step 4).
+running in the background (step 4).
 
 - [ ] **Slow ping:** a sound when a ping takes longer than a number of
       milliseconds that the user sets. Off until turned on
@@ -279,7 +279,7 @@ game mode (step 4).
       (step 4). It must be easy to tell from the slow ping
 - [ ] **Configurable** in the settings, each sound by itself: on or off, a few
       built-in sounds or a file of your own, the volume, and a button to hear it
-- [ ] Work in game mode, with the window closed, without taking the focus from
+- [ ] Work in the background, with the window closed, without taking the focus from
       the game. Check that they can be heard over one, and that they fit within
       the cost goals of step 4
 - [ ] Make the built-in sounds for the app, or take ones whose license allows it.

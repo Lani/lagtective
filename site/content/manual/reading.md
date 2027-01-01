@@ -63,5 +63,5 @@ between hop 1 and hop 2”.
 Click to pin the moment. Click it again or press <kbd>Esc</kbd> to let go.
 
 Above the graph, the two buttons with a spike go to the previous and next spike, loss or
-[mark](@/manual/game-mode.md#marks). The dot with
+[mark](@/manual/while-you-play.md#marks). The dot with
 waves goes back to live.

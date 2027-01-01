@@ -1,21 +1,21 @@
 +++
 title = "While you play"
-description = "Use Lagtective while you play: game mode, marking lag with a key, and recordings to look at afterwards."
+description = "Use Lagtective while you play: running in the background, marking lag with a key, and recordings to look at afterwards."
 weight = 4
 +++
 
 You cannot watch a graph while you play. So let Lagtective ping in the background, press a key
 when it lags, and look at what happened afterwards.
 
-1. Start pinging, and click **Game mode** at the top right, or press <kbd>Ctrl</kbd>
-   <kbd>G</kbd>. In a narrow window it is the button with a gamepad. The window closes,
+1. Start pinging, and click **Run in background** at the top right, or press
+   <kbd>Ctrl</kbd> <kbd>B</kbd>. In a narrow window it is the button with an arrow in a window. The window closes,
    and an icon appears in the tray, next to the clock. A short notification says so, and which
    keys mark lag.
 2. Press <kbd>Ctrl</kbd> <kbd>F8</kbd> when it lags. A short sound confirms it.
 3. Click the icon afterwards, or start Lagtective again. The window comes back with
    everything that happened, and a flag for each mark.
 
-## Game mode {#game-mode}
+## Run in background {#background}
 
 The pings go on as before, but without a window there is nothing to draw. It uses less than
 half a percent of one processor core and about 30 MB of memory.
@@ -31,11 +31,11 @@ Point at the icon to see what it pings, how many marks there are, and the keys. 
 On Windows, the icon may be behind the small arrow in the taskbar. On GNOME, tray icons need
 the extension
 [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/). Without a
-tray there is no game mode, but the keys also work while the window is open behind the game.
+tray it cannot run in the background, but the keys also work while the window is open behind the game.
 
 ## Mark lag {#marks}
 
-The keys work in every program while Lagtective pings, with or without game mode. In the window
+The keys work in every program while Lagtective pings, with or without its window. In the window
 you can also click the flag above the graph.
 
 Each mark looks at the 30 seconds before it, as people press a little late, and tells the worst
@@ -65,7 +65,7 @@ While Lagtective pings, other programs do not get these keys.
 
 ## Recordings {#recordings}
 
-Everything you ping is recorded by itself, in game mode always. The start screen lists the
+Everything you ping is recorded by itself, in the background always. The start screen lists the
 recordings with their length, marks and outages. Click one to open it, with
 [the verdict](@/manual/verdict.md) on all of it. To get to the start screen, stop, and then click
 the house or press <kbd>Esc</kbd>.

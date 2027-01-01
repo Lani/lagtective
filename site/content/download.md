@@ -37,7 +37,7 @@ It needs:
 
 - For the file dialogs, and the keys to mark lag on Wayland, a desktop portal, which most
   desktops have.
-- For [game mode](@/manual/game-mode.md), a desktop with tray icons. GNOME needs the extension
+- To [run in the background](@/manual/while-you-play.md#background), a desktop with tray icons. GNOME needs the extension
   [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
 - For the sound of a mark, `pw-play`, `paplay` or `aplay`. Most desktops have one.
 - Permission to ping without root, which most distributions give. If it says that

@@ -16,12 +16,12 @@ What is new for those who use Lagtective. The newest version comes first.
   as a game. Each mark is a flag in the graph and the log, and says what was wrong
   in the 30 seconds before, or that the connection looked normal. The keys can be
   changed in the settings.
-- **Game mode** closes the window and goes on pinging behind an icon in the tray,
+- **Run in background** closes the window and goes on pinging behind an icon in the tray,
   which takes next to nothing from a game. A notification tells where it went and
   which keys mark lag. Open brings the window back with
   everything that happened.
 - **Only one Lagtective at a time:** starting it again brings back its window, also from
-  game mode. A host or a log given with it is shown there.
+  the background. A host or a log given with it is shown there.
 - **Recordings:** everything you ping is now recorded by itself and listed on the
   start screen. Recordings are removed after 30 days unless you keep them. A
   setting turns this off, and another one chooses the folder.

@@ -39,7 +39,7 @@ may warn before starting one. What is new is in the
 
 - For the file dialogs, and the shortcut on Wayland, a desktop portal, which most
   desktops have.
-- For game mode, a desktop with tray icons. GNOME needs the extension
+- To run in the background, a desktop with tray icons. GNOME needs the extension
   [AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/).
 - For the sound of a mark, `pw-play`, `paplay` or `aplay`. Most desktops have one.
 - Permission to ping without root, which most distributions give. If it says
@@ -118,11 +118,11 @@ as in `lagtective example.com`, or give the file of a log to open it.
 
 ### While you play
 
-1. Start pinging, and click "Game mode" at the top right, or press Ctrl+G. The window closes, and an
+1. Start pinging, and click "Run in background" at the top right, or press Ctrl+B. The window closes, and an
    icon in the tray stays. A notification says so, and which keys to press. It goes on
    pinging, and takes next to nothing from the game.
 2. Press **Ctrl+F8** when it lags. A short sound confirms it. This works in every
-   program, also without game mode, as long as it pings.
+   program, also with the window open, as long as it pings.
 3. Afterwards, click the icon in the tray, or start Lagtective again. The window comes back with a flag for
    each mark. Point at one to see what was wrong in the 30 seconds before: "+85 ms
    before hop 1, 4 s earlier". If the connection looked normal, it may be the game,
@@ -172,7 +172,7 @@ that are under way go on as they are.
 | IP version | IPv4, IPv6, or any | any |
 | Look for routers | Also ping the nearest routers, which shows where lag comes from | on |
 | Shortcut to mark lag | The keys that mark lag in any program | Ctrl+F8 |
-| Keep recordings | Record everything by itself. Game mode always does | on |
+| Keep recordings | Record everything by itself. It always does in the background | on |
 | Folder for recordings | Where [recordings](#recordings) go | the app's own |
 
 About, in the settings, has the version, the licenses and links.

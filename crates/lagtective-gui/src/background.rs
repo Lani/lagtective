@@ -1,4 +1,4 @@
-//! Game mode: the window is gone, and the pings go on behind an icon in the
+//! Running in the background: the window is gone, and the pings go on behind an icon in the
 //! tray.
 //!
 //! That is another process of the same program, as one that has had a window
@@ -216,7 +216,7 @@ pub fn run() {
 /// all of a sudden, so it says where it went.
 fn greeting(shortcut: &str, keys: &State, problem: &Option<String>) -> (&'static str, String) {
     if let Some(problem) = problem {
-        return ("Game mode has a problem", problem.clone());
+        return ("A problem in the background", problem.clone());
     }
     let back = "Click the tray icon to get the window back.";
     let menu = "Use the menu of the tray icon to mark lag, or click it to get the window back.";
@@ -231,7 +231,7 @@ fn greeting(shortcut: &str, keys: &State, problem: &Option<String>) -> (&'static
         State::Failed(why) => format!("{why}. {menu}"),
         State::Starting => menu.to_owned(),
     };
-    ("Game mode is on", text)
+    ("Still pinging in the background", text)
 }
 
 fn status(
@@ -293,6 +293,6 @@ mod tests {
         assert!(!text(State::Starting).contains("Ctrl+F8"));
         let problem = "Couldn’t record: disk full".to_owned();
         let (title, text) = greeting("Ctrl+F8", &State::Starting, &Some(problem.clone()));
-        assert_eq!((title, text), ("Game mode has a problem", problem));
+        assert_eq!((title, text), ("A problem in the background", problem));
     }
 }

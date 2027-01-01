@@ -26,7 +26,7 @@ The app records what you ping in a file on your computer, and removes it after 3
 you keep it. These files are in `%LOCALAPPDATA%\com.lani78.Lagtective` on Windows and in the
 folder above on Linux, or in the folder that you choose in the settings. Files in a folder that you
 chose earlier stay until you delete them. The setting **Keep recordings** turns recording off,
-apart from game mode, and a button on the log stops it while you ping. Recordings and logs have the addresses of the
+apart from when it runs in the background, and a button on the log stops it while you ping. Recordings and logs have the addresses of the
 hosts and routers that were pinged, your time zone, when it was running, whether you used
 Wi-Fi or a cable, and how much your computer sent and received. The name of your Wi-Fi is not
 in them. Keep that in mind before you share one in public.

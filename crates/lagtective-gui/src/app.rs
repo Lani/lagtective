@@ -15,8 +15,8 @@ use lagtective_core::common_hosts;
 use mundy::{ColorScheme, Interest, Preferences, ReducedMotion, Subscription};
 use serde::{Deserialize, Serialize};
 
+use crate::background::{self, Starting};
 use crate::dialog::Dialogs;
-use crate::game::{self, Starting};
 use crate::graph::Graph;
 use crate::icons;
 use crate::instance::{Instance, Listener, Wish};
@@ -38,7 +38,7 @@ const MARGIN: f32 = 20.0;
 const FOCUS_HOST: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 const OPEN_LOG: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
-const GAME_MODE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+const BACKGROUND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
 /// How long the answer for a new mark is shown, in seconds.
 const ANSWER: f64 = 10.0;
 const MAX_RECENT: usize = 4;
@@ -132,8 +132,8 @@ pub struct App {
     home: IconButton,
     home_shown: Spring,
     /// With its name, or only the icon if there is no room for that.
-    game_mode: (TextButton, IconButton),
-    game_shown: Spring,
+    to_background: (TextButton, IconButton),
+    background_shown: Spring,
     dialogs: Dialogs,
     suggestions: Vec<Suggestion>,
     latency: RollingText,
@@ -171,7 +171,7 @@ impl App {
             app.open.jump(1.0);
             let ctx = cc.egui_ctx.clone();
             thread::spawn(move || {
-                _ = tx.send(game::take_over());
+                _ = tx.send(background::take_over());
                 ctx.request_repaint();
             });
         }
@@ -251,8 +251,8 @@ impl App {
             open_settings: IconButton::default(),
             home: IconButton::default(),
             home_shown: Spring::new(0.0),
-            game_mode: Default::default(),
-            game_shown: Spring::new(0.0),
+            to_background: Default::default(),
+            background_shown: Spring::new(0.0),
             dialogs: Dialogs::default(),
             suggestions: Vec::new(),
             latency: RollingText::default(),
@@ -376,7 +376,7 @@ impl App {
     }
 
     /// Start the icon in the tray. The rest happens once it is there.
-    fn start_game_mode(&mut self, ctx: &egui::Context) {
+    fn run_in_background(&mut self, ctx: &egui::Context) {
         let ready = |s: &Session| s.phase == Phase::Running && !s.samples.is_empty();
         let Some(session) = self.session.as_ref().filter(|s| ready(s)) else {
             return;
@@ -388,13 +388,14 @@ impl App {
         session.record_now();
         if session.file().is_none() {
             let problem = session.record_problem();
-            let problem = problem.unwrap_or("Couldn’t record, which game mode needs.".to_owned());
+            let problem = problem
+                .unwrap_or("Couldn’t record, which it needs to run in the background.".to_owned());
             self.problem = Some(problem);
             return;
         }
         self.problem = None;
         let ctx = ctx.clone();
-        self.leaving = Some(game::launch(game::TRAY, None, move || {
+        self.leaving = Some(background::launch(background::TRAY, None, move || {
             ctx.request_repaint()
         }));
     }
@@ -410,12 +411,12 @@ impl App {
         let successor = match result {
             Ok(successor) => successor,
             Err(problem) => {
-                self.problem = Some(format!("Couldn’t start game mode: {problem}."));
+                self.problem = Some(format!("Couldn’t run in the background: {problem}."));
                 return;
             }
         };
         let Some(mut handover) = session.hand_over() else {
-            self.problem = Some("Couldn’t start game mode: the recording failed.".to_owned());
+            self.problem = Some("Couldn’t run in the background: the recording failed.".to_owned());
             return;
         };
         handover.settings.shortcut = self.saved.settings.shortcut;
@@ -426,7 +427,7 @@ impl App {
         } else {
             self.be_there(ctx, None);
             self.resume(ctx, &handover);
-            self.problem = Some("Couldn’t start game mode: it ended right away.".to_owned());
+            self.problem = Some("Couldn’t run in the background: it ended right away.".to_owned());
         }
     }
 
@@ -1080,8 +1081,8 @@ impl eframe::App for App {
         if keys && ctx.input_mut(|i| i.consume_shortcut(&OPEN_LOG)) {
             self.read_log(&ctx, None);
         }
-        if keys && ctx.input_mut(|i| i.consume_shortcut(&GAME_MODE)) {
-            self.start_game_mode(&ctx);
+        if keys && ctx.input_mut(|i| i.consume_shortcut(&BACKGROUND)) {
+            self.run_in_background(&ctx);
         }
         if keys && ctx.input_mut(|i| i.consume_shortcut(&SETTINGS)) {
             self.open_settings(&ctx);
@@ -1143,12 +1144,12 @@ impl eframe::App for App {
         let pinging = pinging.is_some_and(|s| s.phase == Phase::Running && !s.samples.is_empty());
         let game = f64::from(u8::from(pinging));
         let game = self
-            .game_shown
+            .background_shown
             .toward(game, &motion, SNAPPY)
             .clamp(0.0, 1.0);
         let mut right = themes.left() - left_of_themes;
         if !has_room {
-            // Game mode takes the place of the theme switch.
+            // “Run in background” takes the place of the theme switch.
             right = lerp(right, window.right() - MARGIN - open_size - 12.0, game);
         }
         let docked = Rect::from_min_max(
@@ -1261,7 +1262,7 @@ impl eframe::App for App {
         let shown = game * open;
         if shown > 0.01 {
             // Left of the others, where home is when nothing is pinged.
-            let label = "Game mode";
+            let label = "Run in background";
             let right = if has_room {
                 themes.left() - 2.0 * (open_size + 8.0) - 8.0
             } else {
@@ -1272,17 +1273,17 @@ impl eframe::App for App {
                 Rect::from_x_y_ranges(x, themes.y_range())
             };
             let named = place(TextButton::width(ui, label));
-            let (text, icon) = &mut self.game_mode;
+            let (text, icon) = &mut self.to_background;
             let response = if has_room && field.right() + 12.0 <= named.left() {
                 text.show(ui, named, label, label, shown, &palette, &motion)
             } else {
                 let place = place(open_size);
-                let (on, draw) = (Surface::Tonal, icons::gamepad);
+                let (on, draw) = (Surface::Tonal, icons::to_background);
                 icon.show(ui, place, label, on, shown, &palette, &motion, draw)
             };
-            let hint = "Close this window and go on in the background (Ctrl+G)";
+            let hint = "Close this window and keep pinging, with an icon in the tray (Ctrl+B)";
             if response.on_hover_text(hint).clicked() {
-                self.start_game_mode(&ctx);
+                self.run_in_background(&ctx);
             }
         }
 
@@ -2059,30 +2060,33 @@ mod tests {
     }
 
     #[test]
-    fn game_mode_is_left_of_the_other_buttons() {
+    fn the_background_button_is_left_of_the_others() {
         let light = ThemePreference::Light;
         for (width, name) in [
-            (1120.0, "game-wide"),
-            (700.0, "game-medium"),
-            (420.0, "game-smallest"),
+            (1120.0, "background-wide"),
+            (700.0, "background-medium"),
+            (420.0, "background-smallest"),
         ] {
             let mut harness = harness([width, 720.0], light, 0);
-            assert!(harness.query_by_label("Game mode").is_none());
+            assert!(harness.query_by_label("Run in background").is_none());
             harness.state_mut().host = "1.1.1.1 8.8.8.8".into();
             harness.state_mut().session = Some(way());
             harness.run_steps(90);
             let place = |label: &str| harness.query_by_label(label).map(|node| node.rect());
-            let (stop, game) = (place("Stop").unwrap(), place("Game mode").unwrap());
-            assert!((stop.center().y - game.center().y).abs() < 1.0);
-            assert!(game.left() - stop.right() >= 12.0);
+            let (stop, button) = (place("Stop").unwrap(), place("Run in background").unwrap());
+            assert!((stop.center().y - button.center().y).abs() < 1.0);
+            assert!(button.left() - stop.right() >= 12.0);
             // Or at the edge, if it is the only one.
             let (next, gap) = place("Open log").map_or((width, MARGIN), |r| (r.left(), 8.0));
-            assert!((next - game.right() - gap).abs() < 1.0, "{game:?} {next}");
+            assert!(
+                (next - button.right() - gap).abs() < 1.0,
+                "{button:?} {next}"
+            );
             shot(&mut harness, name);
             // There is nothing to go on with.
             harness.state_mut().session.as_mut().unwrap().stop();
             harness.run_steps(90);
-            assert!(harness.query_by_label("Game mode").is_none());
+            assert!(harness.query_by_label("Run in background").is_none());
             shot(&mut harness, &format!("{name}-stopped"));
         }
     }

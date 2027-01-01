@@ -15,7 +15,7 @@ the way that happened.
   delay came from
 - [The verdict](@/manual/verdict.md): where the trouble is, how sure that is, and what good
   jitter is
-- [While you play](@/manual/game-mode.md): game mode, marking lag with a key, and recordings
+- [While you play](@/manual/while-you-play.md): running in the background, marking lag with a key, and recordings
 - [Settings](@/manual/settings.md): how often to ping, and the rest
 - [Logs](@/manual/logs.md): save the pings, and look at them later
 - [Command line](@/manual/command-line.md): the same without a window

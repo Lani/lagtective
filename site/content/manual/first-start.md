@@ -37,10 +37,10 @@ than one: if only one of them has a problem, your connection is fine.
   is. It needs some minutes to be sure. See [The verdict](@/manual/verdict.md).
 - **The log**, in the tab next to it, lists every ping, the newest first.
 
-Let it run while you play or work, also [without its window](@/manual/game-mode.md). When it lags, look at what the verdict and the
+Let it run while you play or work, also [without its window](@/manual/while-you-play.md). When it lags, look at what the verdict and the
 rows say. See [Graph and rows](@/manual/reading.md).
 
-Everything you ping is [recorded](@/manual/game-mode.md#recordings) by itself, and listed on the start screen for 30 days. You can
+Everything you ping is [recorded](@/manual/while-you-play.md#recordings) by itself, and listed on the start screen for 30 days. You can
 turn that off, or choose the folder, in the [settings](@/manual/settings.md).
 
 ## Keys {#keys}
@@ -49,7 +49,7 @@ turn that off, or choose the folder, in the [settings](@/manual/settings.md).
 |---|---|
 | <kbd>Enter</kbd> | Start, in the host field |
 | <kbd>Esc</kbd> | Back to live, then stop, and then go to the start screen |
-| <kbd>Ctrl</kbd> <kbd>G</kbd> | [Game mode](@/manual/game-mode.md) |
+| <kbd>Ctrl</kbd> <kbd>B</kbd> | [Run in background](@/manual/while-you-play.md#background) |
 | <kbd>Ctrl</kbd> <kbd>F8</kbd> | Mark lag, in any program |
 | <kbd>Ctrl</kbd> <kbd>L</kbd> | Go to the host field |
 | <kbd>Ctrl</kbd> <kbd>O</kbd> | Open a saved log |

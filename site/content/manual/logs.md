@@ -6,7 +6,7 @@ weight = 6
 
 ## Record {#save}
 
-Everything you ping is [recorded](@/manual/game-mode.md#recordings) in a file by itself. It has the
+Everything you ping is [recorded](@/manual/while-you-play.md#recordings) in a file by itself. It has the
 pings of all hosts and routers, not only those of the host that is shown. The **Log** tab has
 three buttons for it:
 

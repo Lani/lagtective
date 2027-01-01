@@ -154,10 +154,10 @@ under the large number only about one moment. Do not say the same in both.
 ## The top of the window
 
 - The host field with Start or Stop is at the left. At the right is what is about the
-  whole window: "Game mode" or home, open, settings and the theme.
-- What is about the view goes above the graph. So "Game mode" is not there.
-- "Game mode" is there while pinging, and home once that has stopped. They share the
-  place left of the folder, so nothing else moves. "Game mode" is an icon if its name does
+  whole window: "Run in background" or home, open, settings and the theme.
+- What is about the view goes above the graph. So "Run in background" is not there.
+- "Run in background" is there while pinging, and home once that has stopped. They share the
+  place left of the folder, so nothing else moves. "Run in background" is an icon if its name does
   not fit. Below 560 wide it takes the place of the theme switch, so that the field has room.
 
 ## Looking at a moment

@@ -201,32 +201,22 @@ pub fn flag(painter: &Painter, c: Pos2, color: Color32) {
     line(painter, c, &cloth, 1.0, stroke);
 }
 
-/// Game mode: a gamepad.
-pub fn gamepad(painter: &Painter, c: Pos2, color: Color32) {
+/// Run in the background: a window that goes to the icon in the corner.
+pub fn to_background(painter: &Painter, c: Pos2, color: Color32) {
     let stroke = Stroke::new(WIDTH, color);
-    let outline = [
-        (-4.5, -4.5, 3.0),
-        (4.5, -4.5, 3.0),
-        (8.25, 5.5, 2.5),
-        (4.75, 5.5, 1.5),
-        (2.75, 2.5, 1.0),
-        (-2.75, 2.5, 1.0),
-        (-4.75, 5.5, 1.5),
-        (-8.25, 5.5, 2.5),
+    let window = [
+        (7.0, 0.0, 0.0),
+        (7.0, -6.0, CORNER),
+        (-7.0, -6.0, CORNER),
+        (-7.0, 6.0, CORNER),
+        (0.0, 6.0, 0.0),
     ];
-    let points = rounded(c, &outline, true);
-    painter.add(Shape::closed_line(points, stroke));
-    path(
-        painter,
-        &[c + vec2(-4.5, -1.0), c + vec2(-1.5, -1.0)],
-        stroke,
-    );
-    path(
-        painter,
-        &[c + vec2(-3.0, -2.5), c + vec2(-3.0, 0.5)],
-        stroke,
-    );
-    painter.circle_filled(c + vec2(3.0, -1.0), 1.1, color);
+    line(painter, c, &window, 1.0, stroke);
+    let shaft = [(-3.0, -2.5, 0.0), (1.5, 2.0, 0.0)];
+    line(painter, c, &shaft, 1.0, stroke);
+    let head = [(-2.0, 2.0, 0.0), (1.5, 2.0, 1.0), (1.5, -1.5, 0.0)];
+    line(painter, c, &head, 1.0, stroke);
+    painter.circle_filled(c + vec2(5.75, 5.0), 2.0, color);
 }
 
 /// Keep this one: a bookmark, filled as far as `kept`.

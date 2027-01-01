@@ -82,13 +82,13 @@ easy to understand, and never make the user wait for an animation.
 | Settings are remembered, apply to the next start, and can be restored | Done |
 | Show by example that several hosts can be pinged | Done |
 | Remove a recent host | Done |
-| Mark a moment of lag with a button, or with a shortcut in any program while pinging, in game mode or not | Done |
-| Say where the app went when game mode starts, and which keys mark lag | Done |
-| Only one at a time: starting it again brings back the window, also from game mode, and shows the host or log that was given | Done |
+| Mark a moment of lag with a button, or with a shortcut in any program while pinging, with or without a window | Done |
+| Say where the app went when it goes to the background, and which keys mark lag | Done |
+| Only one at a time: starting it again brings back the window, also from the background, and shows the host or log that was given | Done |
 | Confirm a mark with a sound, and let the user change the shortcut | Done |
 | Show marks in the graph and the log, and go to them like to spikes | Done |
 | Say for each mark what was wrong in the 30 seconds before, or that the connection looked normal | Done |
-| Game mode: no window, only an icon in the tray, below 0.5% of one core and 30 MB | Done |
+| Run in background: no window, only an icon in the tray, below 0.5% of one core and 30 MB | Done |
 | Record by itself, list the recordings, remove them after 30 days unless kept, and let the user turn it off or choose the folder | Done |
 | Show the version, the copyright, the license and where to get the source | Done |
 
@@ -144,14 +144,14 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
   to the window over a channel. Each target is a `Track`, and a `Session` reads
   like the one that is shown. The app needs `Sent` to draw a ping that is
   still waiting for its reply.
-- Game mode is a second process of the app, started with `--tray`, and the window
-  that comes back is a third, with `--resume` (`game.rs`). A new process says
+- Running in the background is a second process of the app, started with `--tray`, and the window
+  that comes back is a third, with `--resume` (`background.rs`). A new process says
   `ready` once it can take over. Then the old one stops, closes the files and
   writes one line to it, the `Handover`. The results are not in that line but in
   the recording, which the new one reads and adds to.
 - Only one process is there at a time (`instance.rs`): it listens on a named pipe on
-  Windows and a socket on Linux, which the next one gets when game mode starts or
-  ends. Starting the app again sends a `Request` there. Each data folder has its own.
+  Windows and a socket on Linux, which the next one gets when it goes to the
+  background or comes back. Starting the app again sends a `Request` there. Each data folder has its own.
 - `instance.rs`, `keys.rs`, `tray.rs` and `sound.rs` have a backend for each system, like
   the core.
 - Network code belongs in `lagtective-core`, so both front ends get it.
@@ -197,8 +197,9 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | Jitter below 10 ms is steady, and from 30 ms on uneven | 30 ms is what [Microsoft calls poor for calls](https://learn.microsoft.com/en-us/previous-versions/skypeforbusiness/optimizing-your-network/media-quality-and-network-connectivity-performance), for the same average. 10 ms is a rule of thumb. For games there is no proven limit: in [a study with a shooter](https://doi.org/10.1145/3611027), changes of up to 50 ms made no clear difference. So it says "maybe games" |
 | On Windows only the signal strength is asked for, not the connection | The connection has the name of the network, for which Windows asks for access to the location |
 | The verdict and the log share a panel, with the verdict in front | Both at once would fill the window. The log is for looking up details |
-| "Game mode" is at the top right, left of the other buttons, and not above the graph | It is about the whole window. Above the graph are the controls of the view |
-| "Mark lag" is an icon, "Game mode" has its text | Two texts cluttered the window. Marking is mostly done with the keys, and an icon alone would not tell what game mode is |
+| "Run in background" is at the top right, left of the other buttons, and not above the graph | It is about the whole window. Above the graph are the controls of the view |
+| "Mark lag" is an icon, "Run in background" has its text | Two texts cluttered the window. Marking is mostly done with the keys, and an icon alone would not tell where the window goes |
+| It is called "Run in background", and not "Game mode" as at first | It says what happens, and is as useful during a call. Windows has a Game Mode of its own, which gives games more of the computer. "Minimize" is what the button of every window does, which stays in the taskbar |
 | rfd for file dialogs | The system's own dialogs on Linux and Windows. Without GTK, as it uses the desktop portal |
 | egui for the app | One Rust codebase, no web view to bundle, and suited to data that changes constantly. Iced, Slint, Tauri and GTK were considered |
 | Controls drawn by the app itself | Stock egui controls look like a developer tool |
@@ -224,10 +225,10 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
 | Only one Lagtective at a time, and a host given on the command line replaces what is pinged | Two cannot both have the shortcut, and would write the same settings. What was pinged is in the recordings |
 | A named pipe and a socket, no network port | Only the same user can reach them, no firewall asks, and both end with the process |
 | If the one that is there does not answer for 10 seconds, a second window opens | It hangs, and a second one is better than none |
-| Game mode is a process of its own | Closing the window works, but the graphics driver stays loaded: 107 to 145 MB on both systems, and on Linux 19 MB more each time |
+| Running in the background is a process of its own | Closing the window works, but the graphics driver stays loaded: 107 to 145 MB on both systems, and on Linux 19 MB more each time |
 | Two processes hand over through the recording | It has to be written anyway, and the way back is the same as opening a log. Between the two, about 20 ms pass |
-| Game mode pings as often as set, not twice per second | A graph with two intervals would be hard to compare. Two per second did not make the routers of one connection drop pings, so whoever wants that can set it |
-| A notification of the system each time game mode starts: the one of the tray icon on Windows, `org.freedesktop.Notifications` on Linux | The window is gone all of a sudden. It waits up to 3 seconds to know whether the keys work, so that it never promises keys that do nothing. It makes no sound, and Windows leaves it out if the user does not want to be disturbed |
+| It pings as often as set in the background, not twice per second | A graph with two intervals would be hard to compare. Two per second did not make the routers of one connection drop pings, so whoever wants that can set it |
+| A notification of the system each time it goes to the background: the one of the tray icon on Windows, `org.freedesktop.Notifications` on Linux | The window is gone all of a sudden. It waits up to 3 seconds to know whether the keys work, so that it never promises keys that do nothing. It makes no sound, and Windows leaves it out if the user does not want to be disturbed |
 | The shortcut is Ctrl+F8 | While it pings, no other program gets these keys, so they have to be rare. Letters and digits need Ctrl or Alt. Ctrl+Alt+F8 switches to a text console on Linux. Ctrl+Alt+L locks the screen on several Linux desktops, and on many keyboards Ctrl+Alt is the same as AltGr. |
 | `RegisterHotKey` on Windows, the desktop portal on Wayland, and a key grab on X11 | The normal way on each. Nothing is put into the game or drawn over it, which anti-cheat could take for a cheat |
 | The sound is made in the code, and played by what the system has | No file and no license for it, and no audio library |
@@ -295,19 +296,19 @@ lagtective-gui ──┘               └── windows.rs  iphlpapi.dll
   targets 100 times per second, lost none.
 - The shortcut may not reach the app while a program that runs as administrator
   is in front. That has not been tried.
-- On GNOME the tray icon, and so game mode, needs an extension. The app says so.
+- On GNOME the tray icon, and so running in the background, needs an extension. The app says so.
 - On Wayland without a portal for shortcuts, they only work in X11 programs, which
   many games are. The settings say so.
 - On Wayland, no program can bring its own window to the front or back from being
   minimized. Starting the app again then only marks the window in the taskbar, as far
-  as the desktop does that. A window that comes back from game mode is a new one.
+  as the desktop does that. A window that comes back from the background is a new one.
 - Starting the app in the few milliseconds in which one process hands over to the
   other can open a second window.
-- Game mode does not look for the routers again. If it starts before they were
+- In the background it does not look for the routers again. If it goes there before they were
   found, it finds them itself.
-- An outage that is under way when game mode starts or ends is listed as two.
+- An outage that is under way when it goes to the background or comes back is listed as two.
 - The app keeps every result of every target in memory until the next start, but
-  not in game mode.
+  not in the background.
 - The app used about 15% of one core and 320 MB of memory in a release build on
   one Windows machine. Nobody has tried to lower this.
 
@@ -353,7 +354,7 @@ ignore pings. Finding the routers was tried on both systems on a real connection
 The app has tests for that too, which only run when asked, as they need internet:
 `cargo test -p lagtective-gui -- --ignored`.
 
-Game mode was tried with the real app on both systems: to the tray and back while
+Running in the background was tried with the real app on both systems: to the tray and back while
 pinging, Ctrl+F8 before, during and after with another program in front, and the
 cost. On Linux that was a virtual X server and stand-ins for the tray and the
 portal. Stop in the tray was tried on Linux only. Windows was tried with a

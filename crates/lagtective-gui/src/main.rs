@@ -3,10 +3,10 @@
 
 mod about;
 mod app;
+mod background;
 mod bars;
 mod brand;
 mod dialog;
-mod game;
 mod graph;
 mod icons;
 mod instance;
@@ -37,11 +37,11 @@ pub const APP_ID: &str = "com.lani78.Lagtective";
 fn main() -> eframe::Result {
     let argument = std::env::args().nth(1);
     // Not for users: see `game`.
-    if argument.as_deref() == Some(game::TRAY) {
-        game::run();
+    if argument.as_deref() == Some(background::TRAY) {
+        background::run();
         return Ok(());
     }
-    let begin = if argument.as_deref() == Some(game::RESUME) {
+    let begin = if argument.as_deref() == Some(background::RESUME) {
         app::Begin::Resume
     } else {
         let wish = Wish::new(argument);

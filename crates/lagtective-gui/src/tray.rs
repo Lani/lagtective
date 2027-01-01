@@ -1,4 +1,4 @@
-//! The icon in the tray, which is all there is to see in game mode.
+//! The icon in the tray, which is all there is to see while it runs in the background.
 
 use std::sync::mpsc::Sender;
 
@@ -73,6 +73,6 @@ mod tests {
     #[test]
     #[ignore = "shows something on the screen"]
     fn a_notification_shows() {
-        backend::try_notification("Game mode is on", "This is only a test.");
+        backend::try_notification("Still pinging in the background", "This is only a test.");
     }
 }

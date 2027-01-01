@@ -22,8 +22,8 @@ the usual values back, which you then save. The settings are remembered.
 | Stop after | Stop by itself after this many pings. Empty for no end | Empty |
 | IP version | Any, IPv4 or IPv6, for hosts that have both | Any |
 | Look for routers | Ping the nearest routers too. Without them there are no rows for them | On |
-| Shortcut to mark lag | The keys that [mark a moment of lag](@/manual/game-mode.md#marks), in any program while pinging | Ctrl+F8 |
-| Keep recordings | Record everything you ping by itself. [Recordings](@/manual/game-mode.md#recordings) are removed after 30 days, unless you keep them. Game mode always records | On |
+| Shortcut to mark lag | The keys that [mark a moment of lag](@/manual/while-you-play.md#marks), in any program while pinging | Ctrl+F8 |
+| Keep recordings | Record everything you ping by itself. [Recordings](@/manual/while-you-play.md#recordings) are removed after 30 days, unless you keep them. In the background it always records | On |
 | Folder for recordings | Where new recordings go. See [below](#folder) | The app’s own folder |
 
 Write parts of a second as `0.5` or `0,5`.
@@ -33,7 +33,7 @@ Leave **Look for routers** on if you want to know where lag comes from.
 
 ## Folder for recordings {#folder}
 
-Recordings go to the [app’s own folder](@/manual/game-mode.md#recordings). Click **Change…** to choose
+Recordings go to the [app’s own folder](@/manual/while-you-play.md#recordings). Click **Change…** to choose
 another one. It gets a folder **Lagtective recordings**, so that nothing but recordings is ever
 removed after 30 days. The cross goes back to the app’s own folder.
 
